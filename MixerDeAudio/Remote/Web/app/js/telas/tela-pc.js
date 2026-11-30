@@ -1,8 +1,10 @@
 // Tela do PC (Fase 15c, D16): a imagem do PC com o touchpad dentro (nota "Tela do PC com touchpad"), modos Touchpad e Toque direto,
 // barra com teclado, modo, zoom, ponteiro, qualidade e tela cheia; deitado, o touchpad vira o painel de vidro.
-// Canal próprio /tela/ws (página antiga, 17-tela.js): um quadro por vez (a página manda {"ok":1} depois de desenhar), configuração
-// {mon, w, q} mais {cur, p:1} (tamanho do ponteiro e posição dele antes de cada quadro, para o zoom seguir o ponteiro).
-// A tela só transmite enquanto está no topo da pilha e a página está visível. Contrato do ctx: telas/LEIAME.md.
+// Canal próprio /tela/ws (página antiga, 17-tela.js): a página manda {"ok":1} depois de desenhar (ou descartar) cada quadro;
+// configuração {mon, w, q, cur: 0, pv: 1} (Fase 18: sem cursor na imagem; o PC manda {"p":[x,y]} ao vivo, ou {"p":null} fora da tela,
+// e o ponteiro é desenhado aqui, com previsão pelo movimento enviado). Quadros só são pintados em requestAnimationFrame (o mais novo
+// vence). A tela só transmite enquanto está no topo da pilha, a página está visível, o botão Imagem está ligado e há toque nos
+// últimos 2 min (OCIOSO_MS). Contrato do ctx: telas/LEIAME.md.
 import { criarCabecalho } from '../componentes/cabecalho.js';
 import { criarChip, criarGrupoChips } from '../componentes/chip.js';
 import { criarFolha } from '../componentes/folha.js';
@@ -10,9 +12,15 @@ import { criarTouchpad } from '../componentes/touchpad.js';
 import { icone } from '../icones.js';
 import { criarTeclado, TECLAS_CURTAS, ATALHOS_RAPIDOS } from './teclado-pc.js';
 
-const QUALIDADES = { eco: 'Econômica', normal: 'Normal', alta: 'Alta' };
-const ORDEM_QUALIDADE = ['eco', 'normal', 'alta'];
+const QUALIDADES = { fluida: 'Fluida', eco: 'Econômica', normal: 'Normal', alta: 'Alta' };
+const ORDEM_QUALIDADE = ['fluida', 'normal', 'alta', 'eco'];
 const PONTEIROS = [1, 1.5, 2, 3];
+// Fase 18, D2: cur 0 = o PC não desenha o cursor na imagem (o celular desenha o ponteiro, no tamanho de PONTEIROS)
+const CUR_PC = 0;
+// Fase 18, D10: sem nenhum toque na Tela do PC por este tempo, a imagem pausa sozinha (fecha o /tela/ws, sem gravar a preferência)
+const OCIOSO_MS = 2 * 60 * 1000;
+const PREVISAO_PARADO_MS = 150; // sem mexer o dedo por este tempo, o ponteiro desenhado se corrige para a posição real
+const CORRECAO = 0.4;            // fração da diferença corrigida a cada quadro de animação
 const ZOOM_MAX = 4;
 const MARGEM_SEGUIR = 0.22; // o ponteiro não chega a menos de 22% da borda com zoom (como no protótipo)
 
@@ -56,8 +64,8 @@ export function criarTela(ctx) {
   const pref = ctx.preferencias;
   const enviar = (o) => ctx.enviar(o);
 
-  let qual = pref.ler('tela.qualidade', 'normal');
-  if (!QUALIDADES[qual]) qual = 'normal';
+  let qual = pref.ler('tela.qualidade', 'fluida');
+  if (!QUALIDADES[qual]) qual = 'fluida';
   let ponteiro = Number(pref.ler('tela.ponteiro', 1.5));
   if (!PONTEIROS.includes(ponteiro)) ponteiro = 1.5;
   let modo = pref.ler('tela.modo', 'tp');
@@ -65,10 +73,13 @@ export function criarTela(ctx) {
   let mon = 0;
   let monitores = [];
   let entrada = true;
+  let imagem = pref.ler('tela.imagem', true) !== false; // D1: botão Imagem (ligada por padrão)
+  let pausada = false;                                   // D10: pausa por falta de toque (não grava a preferência)
 
   // estado da transmissão e da imagem
   const sc = {
-    on: false, ws: null, got: false, iw: 0, ih: 0, z: 1, tx: 0, ty: 0, pt: null, pend: null,
+    on: false, ws: null, got: false, iw: 0, ih: 0, z: 1, tx: 0, ty: 0, pt: null, vis: null, movT: 0, animT: 0,
+    quadro: null, pronto: null, decod: false, frameT: 0, gen: 0, ocioT: 0,
     url: null, fs: false, nat: false, kb: false, barT: 0, cfgT: 0, land: false,
   };
   let topo = false;
@@ -99,6 +110,13 @@ export function criarTela(ctx) {
   zoomEl.append(cv, img);
   const ponto = criar('div', 'tpc-ponto');
   ponto.hidden = true;
+  // ponteiro desenhado aqui (D2): um SVG movido por transform
+  const cursorEl = criar('div', 'tpc-cursor');
+  cursorEl.hidden = true;
+  cursorEl.innerHTML = '<i class="ic">' + icone('pointer') + '</i>';
+  const pausaEl = criar('button', 'tpc-pausa', 'Imagem pausada — toque para voltar');
+  pausaEl.type = 'button';
+  pausaEl.hidden = true;
   const msg = criar('div', 'tpc-msg');
   const msgTexto = criar('p', 'texto-sec');
   const msgBotao = criar('button', 'botao principal', 'Tentar de novo');
@@ -107,7 +125,7 @@ export function criarTela(ctx) {
   msg.hidden = true;
   const girar = criar('div', 'tpc-girar', 'Gire o celular');
   girar.hidden = true;
-  palco.append(zoomEl, ponto, msg, girar);
+  palco.append(zoomEl, ponto, cursorEl, msg, pausaEl, girar);
 
   // barra: modo, teclado, zoom, ponteiro, duplo, tela cheia
   const barra = criar('div', 'tpc-barra');
@@ -119,6 +137,7 @@ export function criarTela(ctx) {
     valor: modo,
     aoEscolher: (v) => { modo = v; pref.gravar('tela.modo', v); ctx.toast(v === 'tp' ? 'Modo touchpad' : 'Modo toque direto'); barraMostrar(); },
   });
+  const chipImagem = criarChip({ texto: 'Imagem', icone: 'eye', marcado: imagem, aoClicar: () => alternarImagem() });
   const ibTeclado = botaoIcone('keyboard', 'Teclado');
   ibTeclado.setAttribute('aria-pressed', 'false');
   const ibZoom = botaoIcone('zoom', 'Zoom');
@@ -127,7 +146,7 @@ export function criarTela(ctx) {
   const chipDuplo = criarChip({ texto: 'Duplo', aoClicar: () => { enviar({ t: 'clique', b: 'esq', duplo: true }); barraMostrar(); } });
   const ibTelaCheia = botaoIcone('full', 'Tela cheia');
   ibTelaCheia.setAttribute('aria-pressed', 'false');
-  barra.append(ibVoltar, modos.el, ibTeclado, ibZoom, chipPonteiro.el, chipDuplo.el, ibTelaCheia);
+  barra.append(ibVoltar, chipImagem.el, modos.el, ibTeclado, ibZoom, chipPonteiro.el, chipDuplo.el, ibTelaCheia);
 
   // teclado do PC (texto, teclas e modificadores presos)
   const teclado = criarTeclado({ enviar, camadas: ctx.camadas });
@@ -145,7 +164,7 @@ export function criarTela(ctx) {
   let arrasto = null;
   const tp = criarTouchpad({
     dica: 'Um dedo move · toque clica · dois dedos rolam',
-    aoMover: (dx, dy) => enviar({ t: 'mouse', dx, dy }),
+    aoMover: (dx, dy) => { enviar({ t: 'mouse', dx, dy }); prever(dx, dy); },
     aoClicar: (b) => enviar({ t: 'clique', b }),
     aoRolar: (dy) => enviar({ t: 'rolar', dx: 0, dy }),
     aoSegurar: (b, ligado) => { arrasto = ligado ? b : null; enviar({ t: 'botao', b, baixo: ligado }); },
@@ -170,6 +189,39 @@ export function criarTela(ctx) {
       ponto.style.top = p.y + 'px';
       ponto.hidden = false;
     } else ponto.hidden = true;
+    posCursor();
+  }
+
+  // ---- ponteiro desenhado (D2) e previsão (D3) ----
+  function posCursor() {
+    if (!sc.vis || !sc.iw || !imagem) { cursorEl.hidden = true; return; }
+    const { sw, sh } = palcoTam();
+    const p = pontoNoPalco(sc.vis.x, sc.vis.y, sw, sh, sc.iw, sc.ih, sc.z, sc.tx, sc.ty);
+    cursorEl.style.transform = 'translate(' + p.x + 'px,' + p.y + 'px) scale(' + ponteiro + ')';
+    cursorEl.hidden = false;
+  }
+  function agendarAnim() { if (!sc.animT) sc.animT = requestAnimationFrame(animar); }
+  // com o dedo parado, o ponteiro desenhado se corrige suavemente para a posição real do PC
+  function animar() {
+    sc.animT = 0;
+    if (!sc.on || !sc.pt) return;
+    if (!sc.vis) sc.vis = { x: sc.pt.x, y: sc.pt.y };
+    else if (performance.now() - sc.movT > PREVISAO_PARADO_MS) {
+      const dx = sc.pt.x - sc.vis.x;
+      const dy = sc.pt.y - sc.vis.y;
+      if (Math.abs(dx) < 0.0005 && Math.abs(dy) < 0.0005) sc.vis = { x: sc.pt.x, y: sc.pt.y };
+      else { sc.vis = { x: sc.vis.x + dx * CORRECAO, y: sc.vis.y + dy * CORRECAO }; agendarAnim(); }
+    } else agendarAnim();
+    posCursor();
+  }
+  // o movimento enviado (px do PC) vira fração da tela, pela largura e altura da tela recebidas, e o ponteiro anda na hora
+  function prever(dx, dy) {
+    const m = monitores.find((x) => x.i === mon);
+    if (!sc.vis || !m || !m.w || !m.h) return;
+    sc.vis = { x: limitar(sc.vis.x + dx / m.w, 0, 1), y: limitar(sc.vis.y + dy / m.h, 0, 1) };
+    sc.movT = performance.now();
+    posCursor();
+    agendarAnim();
   }
   function zoomZero() { sc.z = 1; sc.tx = 0; sc.ty = 0; aplicar(); }
 
@@ -211,54 +263,98 @@ export function criarTela(ctx) {
     const lado = sc.fs ? Math.max(window.innerWidth, window.innerHeight) : (palco.clientWidth || window.innerWidth);
     return Math.max(160, Math.round(lado * (window.devicePixelRatio || 1)));
   }
-  function config() { ws({ mon, w: largura(), q: qual, cur: ponteiro, p: 1 }); }
+  function config() { ws({ mon, w: largura(), q: qual, cur: CUR_PC, pv: 1 }); }
   function configLogo() { clearTimeout(sc.cfgT); sc.cfgT = setTimeout(config, 300); }
   function ack() { ws({ ok: 1 }); }
 
-  function desenhar(blob) {
+  // Decodificação do quadro recebido (hoje JPEG). Devolve { w, h, pintar(), descartar() }; um outro formato de quadro
+  // (por exemplo vídeo, na parte 18b) entra só aqui.
+  function decodificarQuadro(blob) {
     if (temBitmap) {
-      window.createImageBitmap(blob).then((bm) => {
-        if (!sc.on) { bm.close(); return; }
-        if (cv.width !== bm.width || cv.height !== bm.height) { cv.width = bm.width; cv.height = bm.height; }
-        cvCtx.drawImage(bm, 0, 0);
-        const w = bm.width;
-        const h = bm.height;
-        bm.close();
-        quadroPronto(w, h);
-      }).catch(() => parar('Tela indisponível.'));
-      return;
+      return window.createImageBitmap(blob).then((bm) => ({
+        w: bm.width,
+        h: bm.height,
+        pintar() {
+          if (cv.width !== bm.width || cv.height !== bm.height) { cv.width = bm.width; cv.height = bm.height; }
+          cvCtx.drawImage(bm, 0, 0);
+          bm.close();
+        },
+        descartar() { bm.close(); },
+      }));
     }
-    const u = URL.createObjectURL(blob);
-    img.onload = () => {
-      img.onload = null;
-      if (!sc.on) { URL.revokeObjectURL(u); return; }
-      if (sc.url) URL.revokeObjectURL(sc.url);
-      sc.url = u;
-      quadroPronto(img.naturalWidth, img.naturalHeight);
-    };
-    img.onerror = () => { URL.revokeObjectURL(u); parar('Tela indisponível.'); };
-    img.src = u;
+    return new Promise((resolve, reject) => {
+      const u = URL.createObjectURL(blob);
+      const im = new Image();
+      im.onload = () => resolve({
+        w: im.naturalWidth,
+        h: im.naturalHeight,
+        pintar() { if (sc.url) URL.revokeObjectURL(sc.url); sc.url = u; img.src = u; },
+        descartar() { URL.revokeObjectURL(u); },
+      });
+      im.onerror = () => { URL.revokeObjectURL(u); reject(new Error('quadro')); };
+      im.src = u;
+    });
+  }
+
+  // D7: só o quadro mais novo vale; o que chegou atrasado é descartado (e confirmado, para o PC não esperar por ele).
+  // A decodificação começa e o quadro é pintado só dentro de requestAnimationFrame.
+  function receberQuadro(blob) {
+    sc.got = true;
+    if (sc.quadro) ack();
+    sc.quadro = blob;
+    agendarQuadro();
+  }
+  function agendarQuadro() { if (!sc.frameT) sc.frameT = requestAnimationFrame(passoQuadro); }
+  function passoQuadro() {
+    sc.frameT = 0;
+    if (!sc.on) return;
+    if (sc.pronto) {
+      const q = sc.pronto;
+      sc.pronto = null;
+      q.pintar();
+      quadroPronto(q.w, q.h);
+    }
+    if (!sc.decod && sc.quadro) {
+      const blob = sc.quadro;
+      const gen = sc.gen;
+      sc.quadro = null;
+      sc.decod = true;
+      decodificarQuadro(blob).then((q) => {
+        if (gen !== sc.gen) { q.descartar(); return; }
+        sc.decod = false;
+        if (sc.pronto) { sc.pronto.descartar(); ack(); }
+        sc.pronto = q;
+        agendarQuadro();
+      }).catch(() => { if (gen === sc.gen) { sc.decod = false; parar('Tela indisponível.'); } });
+    }
   }
   function quadroPronto(w, h) {
-    if (sc.pend) { sc.pt = sc.pend; sc.pend = null; sc.mostrarPonto = false; }
     dimensionar(w, h);
     msg.hidden = true;
     seguir();
     aplicar();
     ack();
+    if (sc.quadro) agendarQuadro();
   }
 
   function parar(texto) {
     if (!sc.on && !texto) return;
     sc.on = false;
+    sc.gen++;
     clearTimeout(sc.cfgT);
+    clearTimeout(sc.ocioT);
+    if (sc.frameT) { cancelAnimationFrame(sc.frameT); sc.frameT = 0; }
+    if (sc.animT) { cancelAnimationFrame(sc.animT); sc.animT = 0; }
+    if (sc.pronto) { sc.pronto.descartar(); sc.pronto = null; }
+    sc.quadro = null; sc.decod = false;
     const w = sc.ws;
     sc.ws = null;
     if (w) { w.onopen = w.onmessage = w.onclose = w.onerror = null; try { w.close(); } catch { /* já fechado */ } }
     if (cvCtx) { cv.width = 1; cv.height = 1; }
     img.removeAttribute('src');
     if (sc.url) { URL.revokeObjectURL(sc.url); sc.url = null; }
-    sc.iw = sc.ih = 0; sc.pt = sc.pend = null; sc.got = false; sc.mostrarPonto = false;
+    sc.iw = sc.ih = 0; sc.pt = sc.vis = null; sc.got = false; sc.mostrarPonto = false;
+    cursorEl.hidden = true;
     zoomZero();
     if (texto) { msgTexto.textContent = texto; msgBotao.hidden = false; msg.hidden = false; }
   }
@@ -271,6 +367,7 @@ export function criarTela(ctx) {
   function iniciar() {
     if (sc.on || destruida) return;
     sc.on = true; sc.got = false;
+    atividade();
     msgTexto.textContent = 'Conectando à tela…';
     msgBotao.hidden = true;
     msg.hidden = false;
@@ -281,15 +378,22 @@ export function criarTela(ctx) {
     w.onopen = () => { if (sc.ws === w) config(); };
     w.onmessage = (e) => {
       if (sc.ws !== w) return;
-      if (typeof e.data === 'string') { // {"p":[x,y]}: onde está o ponteiro no próximo quadro
+      if (typeof e.data === 'string') { // {"p":[x,y]}: posição ao vivo do ponteiro; {"p":null}: fora da tela escolhida
         try {
           const m = JSON.parse(e.data);
-          if (m && Array.isArray(m.p) && m.p.length === 2) sc.pend = { x: limitar(+m.p[0] || 0, 0, 1), y: limitar(+m.p[1] || 0, 0, 1) };
+          if (m && m.p === null) { sc.pt = sc.vis = null; sc.mostrarPonto = false; posCursor(); }
+          else if (m && Array.isArray(m.p) && m.p.length === 2) {
+            sc.pt = { x: limitar(+m.p[0] || 0, 0, 1), y: limitar(+m.p[1] || 0, 0, 1) };
+            sc.mostrarPonto = false;
+            if (!sc.vis) sc.vis = { x: sc.pt.x, y: sc.pt.y };
+            seguir();
+            aplicar();
+            agendarAnim();
+          }
         } catch { /* texto que não é JSON */ }
         return;
       }
-      sc.got = true;
-      desenhar(e.data);
+      receberQuadro(e.data);
     };
     w.onclose = (e) => {
       if (sc.ws !== w || !sc.on) return;
@@ -303,9 +407,45 @@ export function criarTela(ctx) {
 
   // só transmite com a tela no topo e a página visível
   function atualizarAtivo() {
-    const ativo = topo && !destruida && document.visibilityState === 'visible';
+    pausaEl.hidden = !(pausada && imagem && topo);
+    const ativo = topo && !destruida && document.visibilityState === 'visible' && imagem && !pausada;
     if (ativo && !sc.on) iniciar();
     else if (!ativo && sc.on) { parar(); msg.hidden = true; }
+  }
+  // D10: qualquer toque na tela marca atividade (e retoma a imagem pausada); sem toque por OCIOSO_MS a imagem pausa
+  function atividade() {
+    clearTimeout(sc.ocioT);
+    if (sc.on) sc.ocioT = setTimeout(pausarOcioso, OCIOSO_MS);
+  }
+  function pausarOcioso() {
+    if (!sc.on) return;
+    pausada = true;
+    atualizarAtivo();
+  }
+  function aoToque() {
+    if (pausada) { pausada = false; atualizarAtivo(); }
+    atividade();
+  }
+  el.addEventListener('pointerdown', aoToque, true);
+  el.addEventListener('pointermove', atividade, true);
+  // D1: botão Imagem. Desligada, o canal fecha (o PC não captura) e o touchpad ocupa a tela toda.
+  function alternarImagem() {
+    imagem = !imagem;
+    pref.gravar('tela.imagem', imagem);
+    pausada = false;
+    chipImagem.marcar(imagem);
+    aplicarImagem();
+    ctx.toast(imagem ? 'Imagem ligada' : 'Imagem desligada');
+    barraMostrar();
+  }
+  function aplicarImagem() {
+    el.classList.toggle('sem-imagem', !imagem);
+    modos.el.hidden = !entrada || !imagem;
+    ibZoom.hidden = !imagem;
+    chipQual.el.hidden = !imagem;
+    chipPonteiro.el.hidden = !imagem;
+    if (!imagem) { cursorEl.hidden = true; if (sc.fs) sairTelaCheia(); }
+    atualizarAtivo();
   }
   const aoVisivel = () => atualizarAtivo();
   document.addEventListener('visibilitychange', aoVisivel);
@@ -330,7 +470,7 @@ export function criarTela(ctx) {
         ponteiro = v;
         pref.gravar('tela.ponteiro', v);
         chipPonteiro.definirTexto('Ponteiro ' + nomePonteiro(v));
-        config();
+        posCursor(); // só muda o desenho no celular
       },
       aoFechar: () => { f.destruir(); barraMostrar(); },
     });
@@ -342,7 +482,7 @@ export function criarTela(ctx) {
       titulo: 'Tela do PC',
       opcoes: monitores.map((m) => ({ valor: m.i, texto: 'Tela ' + (m.i + 1) + (m.principal ? ' (principal)' : '') + ' · ' + m.w + '×' + m.h, icone: 'monitor' })),
       valor: mon,
-      aoEscolher: (v) => { mon = v; sc.pt = sc.pend = null; zoomZero(); chipMon.definirTexto('Tela ' + (v + 1)); config(); },
+      aoEscolher: (v) => { mon = v; sc.pt = sc.vis = null; cursorEl.hidden = true; zoomZero(); chipMon.definirTexto('Tela ' + (v + 1)); config(); },
       aoFechar: () => f.destruir(),
     });
     f.abrir();
@@ -361,14 +501,15 @@ export function criarTela(ctx) {
     }
     // sem o grupo de entrada, só se vê a tela (como na página antiga): sem touchpad, teclado nem cliques
     tp.el.hidden = !entrada;
-    modos.el.hidden = !entrada;
+    modos.el.hidden = !entrada || !imagem;
     ibTeclado.hidden = !entrada;
     chipDuplo.el.hidden = !entrada;
-    chipPonteiro.el.hidden = false;
+    chipPonteiro.el.hidden = !imagem;
     if (!entrada) { kbLinha.hidden = true; sc.kb = false; }
   }
   desenharEstado(ctx.obterEstado());
   const cancelarEstado = ctx.aoMudar(desenharEstado);
+  aplicarImagem();
 
   // ---- barra: some sozinha deitado ----
   function barraMostrar(manter) {
@@ -471,13 +612,13 @@ export function criarTela(ctx) {
     const dw = Math.min(sw, sh * sc.iw / sc.ih);
     return limitar(m.w / dw / sc.z, 0.3, 10);
   }
-  function irPara(p) { enviar({ t: 'mouseAbs', mon, x: p.x, y: p.y }); sc.pt = p; }
+  function irPara(p) { enviar({ t: 'mouseAbs', mon, x: p.x, y: p.y }); sc.pt = p; sc.vis = { x: p.x, y: p.y }; sc.movT = performance.now(); posCursor(); agendarAnim(); }
 
   function entregar() {
     if (!g) return;
     const dx = Math.round(g.ax);
     const dy = Math.round(g.ay);
-    if (dx || dy) { g.ax -= dx; g.ay -= dy; enviar({ t: 'mouse', dx, dy }); }
+    if (dx || dy) { g.ax -= dx; g.ay -= dy; enviar({ t: 'mouse', dx, dy }); prever(dx, dy); }
     const passos = Math.trunc(g.sy / 24);
     if (passos) { g.sy -= passos * 24; enviar({ t: 'rolar', dx: 0, dy: passos }); }
     if (g.abs) { irPara(g.abs); g.abs = null; }
@@ -600,6 +741,7 @@ export function criarTela(ctx) {
       topo = !!sim;
       marcarCorpo();
       if (!sim && sc.fs) sairTelaCheia();
+      if (!sim) pausada = false;
       if (!sim) { teclado.limpar(); if (arrasto) { enviar({ t: 'botao', b: arrasto, baixo: false }); arrasto = null; } }
       atualizarAtivo();
     },
@@ -612,6 +754,7 @@ export function criarTela(ctx) {
       cancelarEstado();
       clearTimeout(sc.barT);
       clearTimeout(sc.cfgT);
+      clearTimeout(sc.ocioT);
       document.removeEventListener('visibilitychange', aoVisivel);
       document.removeEventListener('fullscreenchange', aoMudarTelaCheia);
       document.removeEventListener('webkitfullscreenchange', aoMudarTelaCheia);

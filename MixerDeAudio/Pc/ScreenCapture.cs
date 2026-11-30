@@ -40,6 +40,11 @@ internal sealed class ScreenCapture : IDisposable
     public int Skipped { get; private set; }
     /// <summary>Soma do tempo de captura e codificação dos quadros enviados, em ms.</summary>
     public double TotalMs { get; private set; }
+    /// <summary>Fase 18, D4c: soma, nos quadros enviados, do tempo de cópia da tela (<c>StretchBlt</c>), de desenho do cursor e de JPEG, em ms.</summary>
+    public double CopyMs { get; private set; }
+    public double CursorMs { get; private set; }
+    public double JpegMs { get; private set; }
+    private double _copyNow, _cursorNow;
 
     // ---- Telas ----
 
@@ -97,7 +102,7 @@ internal sealed class ScreenCapture : IDisposable
         if (w <= 0 || h <= 0) return (null, false, true, 0, 0);
         var rebuilt = ScreenStreamRules.NeedsRebuild(_mon, _w, _h, monitor, w, h);
         if (rebuilt && !Rebuild(monitor, w, h)) return (null, false, true, 0, 0);
-        if (!Grab(s, w, h, cursorScale)) return (null, false, true, w, h);
+        if (!Grab(s, w, h, cursorScale, quality.Fast)) return (null, false, true, w, h);
 
         var len = w * h * 4;
         var identical = !rebuilt && _hasPrev && SameAsPrevious(len);
@@ -107,7 +112,11 @@ internal sealed class ScreenCapture : IDisposable
             return (null, true, false, w, h);
         }
         CopyToPrevious(len);
+        var tJpeg = Stopwatch.GetTimestamp();
         var jpeg = await EncodeAsync(_prevBuffer!, w, h, quality.Jpeg).ConfigureAwait(false);
+        JpegMs += Stopwatch.GetElapsedTime(tJpeg).TotalMilliseconds;
+        CopyMs += _copyNow;
+        CursorMs += _cursorNow;
         Sent++;
         TotalMs += _clock.Elapsed.TotalMilliseconds;
         return (jpeg, false, false, w, h);
@@ -173,16 +182,23 @@ internal sealed class ScreenCapture : IDisposable
         _old = _dib = _memDc = _bits = IntPtr.Zero;
     }
 
-    private bool Grab(ScreenInfo s, int w, int h, double cursorScale)
+    private bool Grab(ScreenInfo s, int w, int h, double cursorScale, bool fast)
     {
         var screenDc = NativeMethods.GetDC(IntPtr.Zero);
         if (screenDc == IntPtr.Zero) return false;
         try
         {
+            // Fase 18, D4b: COLORONCOLOR na qualidade Fluida (mais rápido), HALFTONE nas outras (como sempre)
+            NativeMethods.SetStretchBltMode(_memDc, fast ? NativeMethods.COLORONCOLOR : NativeMethods.HALFTONE);
+            if (!fast) NativeMethods.SetBrushOrgEx(_memDc, 0, 0, IntPtr.Zero);
+            var t0 = Stopwatch.GetTimestamp();
             if (!NativeMethods.StretchBlt(_memDc, 0, 0, w, h, screenDc, s.Left, s.Top, s.Width, s.Height,
                     NativeMethods.SRCCOPY | NativeMethods.CAPTUREBLT))
                 return false;
+            var t1 = Stopwatch.GetTimestamp();
             LastPointer = DrawCursor(_memDc, s, w, cursorScale);
+            _cursorNow = Stopwatch.GetElapsedTime(t1).TotalMilliseconds;
+            _copyNow = Stopwatch.GetElapsedTime(t0).TotalMilliseconds - _cursorNow;
             NativeMethods.GdiFlush();
             return true;
         }
@@ -195,14 +211,14 @@ internal sealed class ScreenCapture : IDisposable
     /// <summary>
     /// Desenha o cursor (se estiver visível) na posição certa do quadro reduzido, <paramref name="cursorScale"/> vezes maior que o do
     /// sistema (só na imagem; o ponteiro do Windows não muda), e devolve a posição dele no quadro (0 a 1; nulo se o Windows não disse).
-    /// Com <paramref name="cursorScale"/> 1 o desenho é o de sempre.
+    /// Com <paramref name="cursorScale"/> 1 o desenho é o de sempre; com 0 (Fase 18, D2) o cursor não é desenhado (o celular o desenha).
     /// </summary>
     private static unsafe (double X, double Y)? DrawCursor(IntPtr memDc, ScreenInfo s, int frameWidth, double cursorScale)
     {
         var ci = new NativeMethods.CURSORINFO { cbSize = (uint)sizeof(NativeMethods.CURSORINFO) };
         if (!NativeMethods.GetCursorInfo(ref ci)) return null;
         var pointer = ScreenStreamRules.PointerFraction(ci.ptScreenPos.X, ci.ptScreenPos.Y, s.Left, s.Top, s.Width, s.Height);
-        if ((ci.flags & NativeMethods.CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero) return pointer;
+        if (cursorScale <= 0 || (ci.flags & NativeMethods.CURSOR_SHOWING) == 0 || ci.hCursor == IntPtr.Zero) return pointer;
         if (!NativeMethods.GetIconInfo(ci.hCursor, out var ii)) return pointer;
         try
         {

@@ -117,10 +117,11 @@ public class WebFront15cTests
     public void TelaPc_ConfiguracaoDoCanalTemOsCamposQueOPcLe()
     {
         var js = Js("tela-pc");
-        Assert.Contains("ws({ mon, w: largura(), q: qual, cur: ponteiro, p: 1 })", js);
-        // a mesma configuração, lida pelo PC
-        var msg = ScreenStreamRules.Parse(System.Text.Encoding.UTF8.GetBytes("{\"mon\":0,\"w\":900,\"q\":\"normal\",\"cur\":1.5,\"p\":1}"));
-        Assert.Equal((1.5, true), (msg.Cursor, msg.Pointer));
+        Assert.Contains("ws({ mon, w: largura(), q: qual, cur: CUR_PC, pv: 1 })", js);
+        Assert.Contains("const CUR_PC = 0;", js);
+        // a mesma configuração (Fase 18), lida pelo PC
+        var msg = ScreenStreamRules.Parse(System.Text.Encoding.UTF8.GetBytes("{\"mon\":0,\"w\":900,\"q\":\"fluida\",\"cur\":0,\"pv\":1}"));
+        Assert.Equal((0.0, false, true, "fluida"), (msg.Cursor, msg.Pointer, msg.PointerLive, msg.Quality));
         // as opções do tamanho do ponteiro do front são as que o PC reconhece
         var opcoes = Regex.Match(js, @"const PONTEIROS = \[(?<l>[^\]]*)\]").Groups["l"].Value
             .Split(',').Select(x => double.Parse(x.Trim(), System.Globalization.CultureInfo.InvariantCulture)).ToList();
@@ -156,5 +157,46 @@ public class WebFront15cTests
         var app = Path.GetFullPath(Path.Combine(TelasDir(), "..", ".."));
         foreach (var css in new[] { "controle", "tela-pc" })
             Assert.True(new FileInfo(Path.Combine(app, "css", "telas", css + ".css")).Length > 200, css);
+    }
+
+    [Fact]
+    public void TelaPc_Fase18_ImagemPonteiroEPausa()
+    {
+        var js = Js("tela-pc");
+        Assert.Contains("pref.ler('tela.imagem', true)", js);
+        Assert.Contains("pref.gravar('tela.imagem', imagem)", js);
+        Assert.Contains("pref.ler('tela.qualidade', 'fluida')", js);
+        Assert.Contains("const OCIOSO_MS = 2 * 60 * 1000;", js);
+        Assert.Contains("Imagem pausada — toque para voltar", js);
+        Assert.Contains("icone: 'eye'", js);
+        Assert.Contains("requestAnimationFrame(passoQuadro)", js);
+        Assert.Contains("function decodificarQuadro(", js);
+        // o ponteiro ao vivo: {"p":null} esconde, e o texto do PC é o que o front lê
+        Assert.Contains("m.p === null", js);
+        using var doc = JsonDocument.Parse(ScreenStreamRules.PointerHiddenMessage);
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("p").ValueKind);
+        // a qualidade nova existe no PC e no front
+        Assert.Contains("fluida: 'Fluida'", js);
+        Assert.Equal("fluida", ScreenRules.QualityFor("fluida").Id);
+    }
+
+    [Fact]
+    public void Icones_Fase18_OlhoEPonteiro()
+    {
+        var ic = File.ReadAllText(Path.Combine(TelasDir(), "..", "icones.js"));
+        Assert.Matches(@"(?m)^\s{2}eye:'", ic);
+        Assert.Matches(@"(?m)^\s{2}pointer:'", ic);
+    }
+
+    [Fact]
+    public void Novidades_Versao210_ComTextoValido()
+    {
+        // js/telas -> js -> app -> Web -> Remote -> MixerDeAudio
+        var arq = Path.GetFullPath(Path.Combine(TelasDir(), "..", "..", "..", "..", "..", "Novidades.json"));
+        using var doc = JsonDocument.Parse(File.ReadAllText(arq));
+        var v = doc.RootElement.EnumerateArray().First();
+        Assert.Equal("2.1.0", v.GetProperty("versao").GetString());
+        var itens = v.GetProperty("itens");
+        Assert.InRange(itens.GetArrayLength(), 2, 3);
     }
 }

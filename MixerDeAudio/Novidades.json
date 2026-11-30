@@ -1,5 +1,12 @@
 [
   {
+    "versao": "2.1.0",
+    "itens": [
+      { "icone": "E7B3", "titulo": "Imagem liga e desliga", "texto": "Na Tela do PC, o botão Imagem liga ou desliga a transmissão. Só com o mouse, desligue e o PC não gasta nada com a captura. Sem toque por 2 min, a imagem pausa sozinha e volta com um toque." },
+      { "icone": "E7F4", "titulo": "Ponteiro e imagem mais fluidos", "texto": "O ponteiro agora é desenhado no celular e anda na hora com o dedo, e a nova qualidade “Fluida” deixa a imagem bem mais solta." }
+    ]
+  },
+  {
     "versao": "2.0.0",
     "itens": [
       { "icone": "E8EA", "titulo": "A Controladora PC chegou", "texto": "O layout novo agora é a página do celular: é só abrir o endereço de sempre. A página antiga saiu, e o nome do app passa a ser Controladora PC." },

@@ -34,3 +34,11 @@ body.tela-pc-deitada .app{max-width:none;box-shadow:none}
 .tela-pc.deitada .tpc-teclado{position:absolute;z-index:7;top:calc(max(8px,env(safe-area-inset-top,0px)) + 60px);left:max(8px,env(safe-area-inset-left,0px));right:max(8px,env(safe-area-inset-right,0px));padding:8px;border-radius:14px;background:var(--glass);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);max-height:60%;overflow-y:auto}
 .tela-pc.tpc-fs .tpc-caixa.fs{position:fixed;inset:0;z-index:50}
 .tela-pc.tpc-fs{overflow:hidden}
+
+/* Fase 18: ponteiro desenhado no celular, aviso de imagem pausada e tela sem imagem */
+.tela-pc .tpc-cursor{position:absolute;left:0;top:0;width:20px;height:20px;transform-origin:0 0;pointer-events:none;will-change:transform;z-index:2}
+.tela-pc .tpc-cursor .ic{display:block;width:20px;height:20px}
+.tela-pc .tpc-cursor svg{fill:var(--fg);stroke:var(--bg);stroke-width:1.5}
+.tela-pc .tpc-pausa{position:absolute;inset:0;z-index:3;display:flex;align-items:center;justify-content:center;padding:16px;text-align:center;background:var(--scrim);color:var(--fg);border:0;font:inherit}
+.tela-pc .tpc-pausa[hidden]{display:none}
+.tela-pc.sem-imagem .tpc-palco{display:none}

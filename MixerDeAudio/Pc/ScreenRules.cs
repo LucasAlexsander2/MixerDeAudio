@@ -6,8 +6,8 @@ namespace MixerDeAudio.Pc;
 /// <summary>Uma tela ligada ao PC, em pixels da área de trabalho virtual (Fase 9b, D18).</summary>
 public readonly record struct ScreenInfo(int Index, int Left, int Top, int Width, int Height, bool Primary);
 
-/// <summary>Uma das qualidades da transmissão (Fase 10, D3): intervalo mínimo entre quadros, largura máxima e qualidade do JPEG.</summary>
-public readonly record struct ScreenQuality(string Id, TimeSpan Interval, int MaxWidth, float Jpeg);
+/// <summary>Uma das qualidades da transmissão (Fase 10, D3): intervalo mínimo entre quadros, largura máxima e qualidade do JPEG. <c>Fast</c> (Fase 18, D4b): reduz com <c>COLORONCOLOR</c>, mais rápido que <c>HALFTONE</c>.</summary>
+public readonly record struct ScreenQuality(string Id, TimeSpan Interval, int MaxWidth, float Jpeg, bool Fast = false);
 
 /// <summary>Regras puras de "ver a tela" (Fase 9b, D17 a D19; Fase 10, D3): qualidades, tamanho do quadro e ponto absoluto do mouse.</summary>
 public static class ScreenRules
@@ -21,12 +21,15 @@ public static class ScreenRules
     public static readonly ScreenQuality Eco = new("eco", TimeSpan.FromMilliseconds(500), 960, 0.5f);
     public static readonly ScreenQuality Normal = new("normal", TimeSpan.FromMilliseconds(125), 1280, 0.7f);
     public static readonly ScreenQuality Alta = new("alta", TimeSpan.FromMilliseconds(83), 1920, 0.8f);
+    /// <summary>Fase 18, D4b: largura até 960, JPEG 0,55, intervalo de 16 ms e redução rápida.</summary>
+    public static readonly ScreenQuality Fluida = new("fluida", TimeSpan.FromMilliseconds(16), 960, 0.55f, true);
 
-    /// <summary>Qualidade pelo id ("eco", "normal", "alta"); nulo ou desconhecido vira "normal".</summary>
+    /// <summary>Qualidade pelo id ("eco", "normal", "alta", "fluida"); nulo ou desconhecido vira "normal".</summary>
     public static ScreenQuality QualityFor(string? id) => id switch
     {
         "eco" => Eco,
         "alta" => Alta,
+        "fluida" => Fluida,
         _ => Normal,
     };
 

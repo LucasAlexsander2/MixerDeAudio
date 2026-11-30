@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Dispatching;
 using MixerDeAudio.Audio;
+using MixerDeAudio.Interop;
 using MixerDeAudio.Pc;
 using MixerDeAudio.Services;
 
@@ -859,21 +860,35 @@ internal sealed class RemoteServer : IDisposable
     // ---- GET /tela/ws (Fase 10, D1 a D4, D9) ----
 
     /// <summary>Configuração atual do canal da tela (troca atômica da referência).</summary>
-    private sealed record ScreenConfig(int Monitor, int Width, ScreenQuality Quality, double Cursor = 1.0, bool Pointer = false);
+    private sealed record ScreenConfig(int Monitor, int Width, ScreenQuality Quality, double Cursor = 1.0, bool Pointer = false, bool PointerLive = false);
 
-    /// <summary>Estado compartilhado entre o recebimento e o envio de um canal da tela.</summary>
+    /// <summary>Estado compartilhado entre o recebimento, o envio dos quadros e o laço do ponteiro de um canal da tela.</summary>
     private sealed class ScreenChannel
     {
         public ScreenConfig? Config;
-        public readonly SemaphoreSlim Credit = new(0, 1);
+        /// <summary>Acorda o laço dos quadros (configuração inicial ou "ok" recebido). Pode acumular: o laço sempre reconfere a condição.</summary>
+        public readonly SemaphoreSlim Wake = new(0, int.MaxValue);
+        /// <summary>Fase 18: um envio por vez no mesmo WebSocket (quadros e ponteiro).</summary>
+        public readonly SemaphoreSlim SendLock = new(1, 1);
+        /// <summary>Quadros enviados e ainda sem "ok" (Fase 18, D4a).</summary>
+        public int InFlight;
         public bool Started;
         public string LastQuality = "normal";
+        public long FirstFrameAt, LastFrameAt;
+        public readonly object PointerGate = new();
+        public Task? PointerTask;
+        public Action? ConfigChanged;
 
-        /// <summary>Libera um quadro (o primeiro depois da configuração, os outros a cada "ok"); nunca acumula.</summary>
-        public void GrantFrame()
+        /// <summary>O "ok" de um quadro: libera um lugar (nunca abaixo de zero) e acorda o laço.</summary>
+        public void Confirm()
         {
-            try { Credit.Release(); }
-            catch (SemaphoreFullException) { }
+            int cur;
+            do
+            {
+                cur = Volatile.Read(ref InFlight);
+                if (cur <= 0) break;
+            } while (Interlocked.CompareExchange(ref InFlight, cur - 1, cur) != cur);
+            Wake.Release();
         }
     }
 
@@ -947,12 +962,15 @@ internal sealed class RemoteServer : IDisposable
             Log.Write("celular: tela compartilhada");
             ScreenSharingChanged?.Invoke(true);
             using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+            channel.ConfigChanged = () => EnsurePointerLoop(socket, channel, loopCts.Token);
             var receive = ScreenReceiveLoopAsync(socket, channel, loopCts);
             var send = ScreenSendLoopAsync(socket, capture, channel, phone.Hash, loopCts.Token);
             await Task.WhenAny(receive, send).ConfigureAwait(false);
             if (socket.State == WebSocketState.CloseReceived) await CloseScreenAsync(socket, 1000, "").ConfigureAwait(false);
             loopCts.Cancel();
-            try { await Task.WhenAll(receive, send).ConfigureAwait(false); }
+            Task pointer;
+            lock (channel.PointerGate) pointer = channel.PointerTask ?? Task.CompletedTask;
+            try { await Task.WhenAll(receive, send, pointer).ConfigureAwait(false); }
             catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or ObjectDisposedException or WebSocketException) { }
         }
         finally
@@ -962,11 +980,20 @@ internal sealed class RemoteServer : IDisposable
                 ScreenSharingChanged?.Invoke(false);
                 var n = capture.Sent;
                 var ms = n > 0 ? capture.TotalMs / n : 0;
-                Log.Write($"celular: tela encerrada ({n} quadros, {capture.Skipped} iguais, {ms:0} ms por quadro, {channel.LastQuality})");
+                // Fase 18, D4c: depois do trecho de sempre (os roteiros antigos leem só ele) vêm a média de cada etapa e os quadros por segundo
+                var span = n > 1 ? Stopwatch.GetElapsedTime(channel.FirstFrameAt, channel.LastFrameAt).TotalSeconds : 0;
+                var qps = span > 0 ? (n - 1) / span : 0;
+                var copy = n > 0 ? capture.CopyMs / n : 0;
+                var cursor = n > 0 ? capture.CursorMs / n : 0;
+                var jpeg = n > 0 ? capture.JpegMs / n : 0;
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                Log.Write($"celular: tela encerrada ({n} quadros, {capture.Skipped} iguais, {ms:0} ms por quadro, {channel.LastQuality}) " +
+                          $"etapas: copiar {copy.ToString("0.0", inv)} ms, cursor {cursor.ToString("0.0", inv)} ms, jpeg {jpeg.ToString("0.0", inv)} ms; {qps.ToString("0.0", inv)} quadros por segundo");
                 capture.Dispose();
             }
             socket?.Dispose();
-            channel.Credit.Dispose();
+            channel.Wake.Dispose();
+            channel.SendLock.Dispose();
             Interlocked.Exchange(ref _screenBusy, 0);
         }
     }
@@ -998,12 +1025,13 @@ internal sealed class RemoteServer : IDisposable
                     {
                         var q = ScreenRules.QualityFor(msg.Quality);
                         channel.LastQuality = q.Id;
-                        Volatile.Write(ref channel.Config, new ScreenConfig(msg.Monitor, msg.Width, q, msg.Cursor, msg.Pointer));
-                        if (!channel.Started) { channel.Started = true; channel.GrantFrame(); }
+                        Volatile.Write(ref channel.Config, new ScreenConfig(msg.Monitor, msg.Width, q, msg.Cursor, msg.Pointer, msg.PointerLive));
+                        channel.ConfigChanged?.Invoke();
+                        if (!channel.Started) { Volatile.Write(ref channel.Started, true); channel.Wake.Release(); }
                         break;
                     }
                     case StreamMessageKind.Ok:
-                        if (channel.Started) channel.GrantFrame();
+                        if (Volatile.Read(ref channel.Started)) channel.Confirm();
                         break;
                 }
             }
@@ -1015,15 +1043,21 @@ internal sealed class RemoteServer : IDisposable
     }
 
     /// <summary>
-    /// Laço de captura: com o "ok" do quadro anterior e o intervalo da qualidade vencido, captura; quadro igual ao anterior
-    /// não vai e o laço tenta de novo depois do intervalo (D2 e D4). No máximo um quadro em trânsito.
+    /// Laço de captura: com lugar livre (menos de <see cref="ScreenStreamRules.MaxInFlight"/> quadros sem "ok") e o intervalo da
+    /// qualidade vencido, captura; quadro igual ao anterior não vai e o laço tenta de novo depois do intervalo (D2 e D4). Sem
+    /// ponteiro ao vivo e fora da qualidade Fluida, no máximo um quadro em trânsito, como sempre; com eles, dois (Fase 18, D4a).
     /// </summary>
     private async Task ScreenSendLoopAsync(WebSocket socket, ScreenCapture capture, ScreenChannel channel, string phoneHash, CancellationToken ct)
     {
         long lastStart = 0;
         while (!ct.IsCancellationRequested && socket.State == WebSocketState.Open)
         {
-            await channel.Credit.WaitAsync(ct).ConfigureAwait(false);
+            var cfg = Volatile.Read(ref channel.Config);
+            if (cfg is null || !ScreenStreamRules.CanSend(Volatile.Read(ref channel.InFlight), ScreenStreamRules.MaxInFlight(cfg.PointerLive, cfg.Quality.Id)))
+            {
+                await channel.Wake.WaitAsync(ct).ConfigureAwait(false);
+                continue;
+            }
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
@@ -1032,7 +1066,7 @@ internal sealed class RemoteServer : IDisposable
                     await CloseScreenAsync(socket, 4003, "recusado").ConfigureAwait(false);
                     return;
                 }
-                var cfg = Volatile.Read(ref channel.Config)!;
+                cfg = Volatile.Read(ref channel.Config)!;
                 var since = lastStart == 0 ? TimeSpan.MaxValue : Stopwatch.GetElapsedTime(lastStart);
                 if (!ScreenStreamRules.CanCapture(true, since, cfg.Quality.Interval))
                     await Task.Delay(ScreenStreamRules.RemainingDelay(since, cfg.Quality.Interval), ct).ConfigureAwait(false);
@@ -1044,12 +1078,125 @@ internal sealed class RemoteServer : IDisposable
                     return;
                 }
                 if (frame.Jpeg is null) continue; // igual ao anterior: não vai, tenta de novo no próximo intervalo
-                // Fase 15c, D16 e D21: só com p:1 e junto do quadro (nenhum timer); sem p:1 o canal manda só o quadro, como sempre
-                if (cfg.Pointer && capture.LastPointer is { } ptr)
-                    await socket.SendAsync(Encoding.UTF8.GetBytes(ScreenStreamRules.PointerMessage(ptr.X, ptr.Y)), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
-                await socket.SendAsync(frame.Jpeg, WebSocketMessageType.Binary, true, ct).ConfigureAwait(false);
+                // conta antes de mandar: o "ok" só pode vir depois do envio
+                Interlocked.Increment(ref channel.InFlight);
+                await channel.SendLock.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    // Fase 15c, D16 e D21: só com p:1 e junto do quadro (nenhum timer); sem p:1 o canal manda só o quadro, como sempre
+                    if (cfg.Pointer && capture.LastPointer is { } ptr)
+                        await socket.SendAsync(Encoding.UTF8.GetBytes(ScreenStreamRules.PointerMessage(ptr.X, ptr.Y)), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+                    await socket.SendAsync(frame.Jpeg, WebSocketMessageType.Binary, true, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    channel.SendLock.Release();
+                }
+                var now = Stopwatch.GetTimestamp();
+                if (channel.FirstFrameAt == 0) channel.FirstFrameAt = now;
+                channel.LastFrameAt = now;
                 break;
             }
+        }
+    }
+
+    /// <summary>Liga o laço do ponteiro ao vivo se a configuração pede <c>pv:1</c> e ele ainda não existe (Fase 18, D2 e D8).</summary>
+    private static void EnsurePointerLoop(WebSocket socket, ScreenChannel channel, CancellationToken ct)
+    {
+        lock (channel.PointerGate)
+        {
+            var cfg = Volatile.Read(ref channel.Config);
+            if (cfg is null || !cfg.PointerLive || channel.PointerTask is not null || ct.IsCancellationRequested) return;
+            channel.PointerTask = Task.Run(() => ScreenPointerLoopAsync(socket, channel, ct), CancellationToken.None);
+        }
+    }
+
+    private static async Task SendPointerTextAsync(WebSocket socket, ScreenChannel channel, string text, CancellationToken ct)
+    {
+        await channel.SendLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            channel.SendLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Ponteiro ao vivo (Fase 18, D2 e D8): só existe com <c>pv:1</c> e o canal aberto, e acaba com ele. Lê <c>GetCursorPos</c> a cada
+    /// ~16 ms e manda <c>{"p":[x,y]}</c> (0 a 1 na tela escolhida) só se a posição mudou; fora da tela escolhida manda
+    /// <c>{"p":null}</c> uma vez.
+    /// </summary>
+    private static async Task ScreenPointerLoopAsync(WebSocket socket, ScreenChannel channel, CancellationToken ct)
+    {
+        try
+        {
+            var screens = ScreenCapture.Monitors();
+            var screensAt = Stopwatch.GetTimestamp();
+            long lastSend = 0;
+            var kind = 0; // 0 nada enviado, 1 posição, 2 escondido
+            int lastX = 0, lastY = 0, lastMon = -1;
+            while (!ct.IsCancellationRequested && socket.State == WebSocketState.Open)
+            {
+                var cfg = Volatile.Read(ref channel.Config);
+                if (cfg is null || !cfg.PointerLive)
+                {
+                    lock (channel.PointerGate)
+                    {
+                        // confere de novo sob a trava: um pv:1 novo pode ter chegado agora
+                        var again = Volatile.Read(ref channel.Config);
+                        if (again is null || !again.PointerLive) { channel.PointerTask = null; return; }
+                    }
+                    continue;
+                }
+                if (Stopwatch.GetElapsedTime(screensAt).TotalSeconds >= 1)
+                {
+                    screens = ScreenCapture.Monitors();
+                    screensAt = Stopwatch.GetTimestamp();
+                }
+                var delay = true;
+                if (cfg.Monitor >= 0 && cfg.Monitor < screens.Count && NativeMethods.GetCursorPos(out var pt))
+                {
+                    var s = screens[cfg.Monitor];
+                    var inside = ScreenStreamRules.InsideScreen(pt.X, pt.Y, s.Left, s.Top, s.Width, s.Height);
+                    var changed = inside ? !(kind == 1 && pt.X == lastX && pt.Y == lastY && cfg.Monitor == lastMon) : kind != 2;
+                    var since = lastSend == 0 ? TimeSpan.MaxValue : Stopwatch.GetElapsedTime(lastSend);
+                    if (ScreenStreamRules.ShouldSendPointer(changed, since))
+                    {
+                        string text;
+                        if (inside)
+                        {
+                            var f = ScreenStreamRules.PointerFraction(pt.X, pt.Y, s.Left, s.Top, s.Width, s.Height);
+                            text = ScreenStreamRules.PointerMessage(f.X, f.Y);
+                            kind = 1; lastX = pt.X; lastY = pt.Y; lastMon = cfg.Monitor;
+                        }
+                        else
+                        {
+                            text = ScreenStreamRules.PointerHiddenMessage;
+                            kind = 2;
+                        }
+                        lastSend = Stopwatch.GetTimestamp();
+                        await SendPointerTextAsync(socket, channel, text, ct).ConfigureAwait(false);
+                    }
+                    else if (changed)
+                    {
+                        // mudou, mas faltam menos de 2 ms para os 16: o relógio do Windows tem passo de ~15,6 ms, então espera aqui
+                        var rest = ScreenStreamRules.PointerInterval - since;
+                        if (rest > TimeSpan.Zero && rest < TimeSpan.FromMilliseconds(2))
+                        {
+                            SpinWait.SpinUntil(static () => false, rest);
+                            delay = false;
+                        }
+                    }
+                }
+                if (delay) await Task.Delay(1, ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or ObjectDisposedException or WebSocketException or InvalidOperationException)
+        {
+            // o canal fechou
         }
     }
 

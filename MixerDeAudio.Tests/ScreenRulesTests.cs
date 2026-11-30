@@ -46,6 +46,15 @@ public class ScreenRulesTests
         Assert.Equal(("alta", 83.0, 1920, 0.8f), (alta.Id, alta.Interval.TotalMilliseconds, alta.MaxWidth, alta.Jpeg));
     }
 
+    [Fact]
+    public void Qualidade_Fluida()
+    {
+        var f = ScreenRules.QualityFor("fluida");
+        Assert.Equal(("fluida", 16.0, 960, 0.55f, true), (f.Id, f.Interval.TotalMilliseconds, f.MaxWidth, f.Jpeg, f.Fast));
+        // as outras continuam com HALFTONE
+        Assert.False(ScreenRules.Eco.Fast || ScreenRules.Normal.Fast || ScreenRules.Alta.Fast);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

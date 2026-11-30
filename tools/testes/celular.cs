@@ -660,13 +660,14 @@ static async Task<int> Segundo(int porta, string chave)
 // Fase 10: canal /tela/ws (um so, com varios passos). A imagem so e lida para conferir cabecalho, tamanho e dimensoes: nunca vai para o disco.
 static async Task<int> Tela(int porta, string chave, string passosTxt)
 {
-    var passos = new List<(string Q, int Mon, int W, int Seg, bool Ok, string Cur, bool Ponteiro)>();
+    var passos = new List<(string Q, int Mon, int W, int Seg, bool Ok, string Cur, bool Ponteiro, bool Vivo)>();
     foreach (var t in passosTxt.Split(';', StringSplitOptions.RemoveEmptyEntries))
     {
         var p = t.Split(':');
         // Fase 15c: campos opcionais depois do ok|semok: <cur> (tamanho do ponteiro, "-" = nao manda) e "p" (manda "p":1)
+        // Fase 18: oitavo campo "pv" (manda "pv":1, ponteiro ao vivo); <cur> pode ser 0 (sem cursor na imagem)
         passos.Add((p[0], int.Parse(p[1]), int.Parse(p[2]), int.Parse(p[3]), p.Length < 5 || p[4] != "semok",
-            p.Length > 5 && p[5] != "-" && p[5] != "" ? p[5] : "", p.Length > 6 && p[6] == "p"));
+            p.Length > 5 && p[5] != "-" && p[5] != "" ? p[5] : "", p.Length > 6 && p[6] == "p", p.Length > 7 && p[7] == "pv"));
     }
     using var ws = new ClientWebSocket();
     if (chave != "-")
@@ -728,7 +729,7 @@ static async Task<int> Tela(int porta, string chave, string passosTxt)
     for (var i = 0; i < passos.Count; i++)
     {
         var ps = passos[i];
-        var extra = (ps.Cur != "" ? $",\"cur\":{ps.Cur}" : "") + (ps.Ponteiro ? ",\"p\":1" : "");
+        var extra = (ps.Cur != "" ? $",\"cur\":{ps.Cur}" : "") + (ps.Ponteiro ? ",\"p\":1" : "") + (ps.Vivo ? ",\"pv\":1" : "");
         var cfg = Encoding.UTF8.GetBytes($"{{\"mon\":{ps.Mon},\"w\":{ps.W},\"q\":\"{ps.Q}\"{extra}}}");
         await ws.SendAsync(cfg, WebSocketMessageType.Text, true, CancellationToken.None);
         var relogio = Stopwatch.StartNew();
@@ -759,6 +760,7 @@ static async Task<int> Tela(int porta, string chave, string passosTxt)
                 {
                     using var d = JsonDocument.Parse(item.Texto);
                     var a = d.RootElement.GetProperty("p");
+                    if (a.ValueKind == JsonValueKind.Null) { textoPendente = false; continue; } // Fase 18: {"p":null} = fora da tela escolhida
                     if (a.GetArrayLength() != 2 || a[0].GetDouble() is < 0 or > 1 || a[1].GetDouble() is < 0 or > 1) foraDeFaixa++;
                 }
                 catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { foraDeFaixa++; }

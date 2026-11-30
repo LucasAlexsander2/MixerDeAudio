@@ -9,9 +9,10 @@ public enum StreamMessageKind { Invalid, Config, Ok }
 /// <summary>
 /// Mensagem do canal: <c>{"mon":i,"w":largura,"q":"eco|normal|alta"}</c> (Config) ou <c>{"ok":1}</c> (Ok). Fase 15c, D16: a
 /// configuração aceita também <c>"cur"</c> (tamanho do ponteiro: 1, 1.5, 2 ou 3; inválido = 1) e <c>"p":1</c> (mandar a posição
-/// do ponteiro antes de cada quadro). Sem eles valem 1 e falso: o canal faz o que sempre fez.
+/// do ponteiro antes de cada quadro). Sem eles valem 1 e falso: o canal faz o que sempre fez. Fase 18, D2: <c>"cur":0</c> pede o
+/// quadro sem o cursor desenhado, e <c>"pv":1</c> liga o ponteiro ao vivo (<c>{"p":[x,y]}</c> a cada mudança, por um laço próprio).
 /// </summary>
-public readonly record struct StreamMessage(StreamMessageKind Kind, int Monitor, int Width, string Quality, double Cursor = 1.0, bool Pointer = false);
+public readonly record struct StreamMessage(StreamMessageKind Kind, int Monitor, int Width, string Quality, double Cursor = 1.0, bool Pointer = false, bool PointerLive = false);
 
 /// <summary>O que fazer com o quadro capturado.</summary>
 public enum FrameAction { Send, Skip }
@@ -48,7 +49,13 @@ public static class ScreenStreamRules
                 hasAny = true;
                 pointer = pv.ValueKind == JsonValueKind.True || (pv.ValueKind == JsonValueKind.Number && pv.TryGetDouble(out var pd) && pd == 1);
             }
-            return hasAny ? new StreamMessage(StreamMessageKind.Config, Math.Max(0, mon), Math.Max(0, w), q, cur, pointer) : invalid;
+            var live = false;
+            if (root.TryGetProperty("pv", out var lv))
+            {
+                hasAny = true;
+                live = lv.ValueKind == JsonValueKind.True || (lv.ValueKind == JsonValueKind.Number && lv.TryGetDouble(out var ld) && ld == 1);
+            }
+            return hasAny ? new StreamMessage(StreamMessageKind.Config, Math.Max(0, mon), Math.Max(0, w), q, cur, pointer, live) : invalid;
         }
         catch (JsonException)
         {
@@ -56,9 +63,10 @@ public static class ScreenStreamRules
         }
     }
 
-    /// <summary>Tamanho do ponteiro pedido (D16): só 1, 1,5, 2 e 3 valem; qualquer outro valor é 1.</summary>
+    /// <summary>Tamanho do ponteiro pedido (D16): só 0 (sem cursor na imagem, Fase 18), 1, 1,5, 2 e 3 valem; qualquer outro valor é 1.</summary>
     public static double CursorScale(double value) => value switch
     {
+        0.0 => 0.0,
         1.5 => 1.5,
         2.0 => 2.0,
         3.0 => 3.0,
@@ -79,6 +87,25 @@ public static class ScreenStreamRules
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         return "{\"p\":[" + Math.Clamp(x, 0.0, 1.0).ToString("0.####", inv) + "," + Math.Clamp(y, 0.0, 1.0).ToString("0.####", inv) + "]}";
     }
+
+    /// <summary>Fase 18, D2: intervalo mínimo entre duas posições do ponteiro ao vivo (60 por segundo).</summary>
+    public static readonly TimeSpan PointerInterval = TimeSpan.FromMilliseconds(16);
+
+    /// <summary>Texto do ponteiro fora da tela escolhida: o celular esconde o ponteiro desenhado.</summary>
+    public const string PointerHiddenMessage = "{\"p\":null}";
+
+    /// <summary>Laço do ponteiro ao vivo: manda só se a posição mudou e se já passaram 16 ms desde o último envio. Parado não manda nada.</summary>
+    public static bool ShouldSendPointer(bool changed, TimeSpan sinceLastSend) => changed && sinceLastSend >= PointerInterval;
+
+    /// <summary>O ponto da área de trabalho está dentro da tela escolhida (a borda direita e a de baixo ficam fora).</summary>
+    public static bool InsideScreen(int x, int y, int left, int top, int width, int height) =>
+        x >= left && y >= top && x < left + width && y < top + height;
+
+    /// <summary>Fase 18, D4a: quantos quadros podem ficar sem confirmação ("ok"): 2 com ponteiro ao vivo ou qualidade Fluida; senão 1, como sempre.</summary>
+    public static int MaxInFlight(bool pointerLive, string qualityId) => pointerLive || qualityId == "fluida" ? 2 : 1;
+
+    /// <summary>Fase 18, D4a: pode mandar mais um quadro enquanto houver menos que <paramref name="max"/> sem confirmação.</summary>
+    public static bool CanSend(int inFlight, int max) => inFlight < max;
 
     /// <summary>Pode capturar: só com o "ok" do quadro anterior recebido e o intervalo da qualidade vencido.</summary>
     public static bool CanCapture(bool okReceived, TimeSpan sinceLastCapture, TimeSpan interval) =>

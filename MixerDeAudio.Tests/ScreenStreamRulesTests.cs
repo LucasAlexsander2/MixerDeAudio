@@ -93,7 +93,7 @@ public class ScreenStreamRulesTests
     [InlineData("2", 2.0)]
     [InlineData("3", 3.0)]
     [InlineData("2.0", 2.0)]
-    [InlineData("0", 1.0)]
+    [InlineData("0", 0.0)]
     [InlineData("4", 1.0)]
     [InlineData("-2", 1.0)]
     [InlineData("1.7", 1.0)]
@@ -170,4 +170,68 @@ public class ScreenStreamRulesTests
         using var doc = System.Text.Json.JsonDocument.Parse(ScreenStreamRules.PointerMessage(x, y));
         Assert.Equal(2, doc.RootElement.GetProperty("p").GetArrayLength());
     }
+
+    // ---- Fase 18: cur 0, pv, ponteiro ao vivo e crédito 2 ----
+
+    [Theory]
+    [InlineData("1", true)]
+    [InlineData("true", true)]
+    [InlineData("0", false)]
+    [InlineData("2", false)]
+    [InlineData("\"1\"", false)]
+    public void Config_Pv(string pv, bool esperado) =>
+        Assert.Equal(esperado, P("{\"w\":960,\"pv\":" + pv + "}").PointerLive);
+
+    [Fact]
+    public void Config_CurZeroEPv() =>
+        Assert.Equal(new StreamMessage(StreamMessageKind.Config, 0, 960, "fluida", 0.0, false, true), P("{\"mon\":0,\"w\":960,\"q\":\"fluida\",\"cur\":0,\"pv\":1}"));
+
+    [Fact]
+    public void Config_SemPv_NaoLigaOPonteiroAoVivo() => Assert.False(P("{\"w\":960,\"cur\":2,\"p\":1}").PointerLive);
+
+    [Fact]
+    public void Config_SoComPv_Vale() => Assert.Equal(StreamMessageKind.Config, P("{\"pv\":1}").Kind);
+
+    [Theory]
+    [InlineData(false, 0, false)]   // parado: não manda
+    [InlineData(false, 100, false)]
+    [InlineData(true, 5, false)]    // mudou, mas faz menos de 16 ms
+    [InlineData(true, 15, false)]
+    [InlineData(true, 16, true)]
+    [InlineData(true, 200, true)]
+    public void PonteiroAoVivo_SoSeMudouEComIntervalo(bool mudou, int ms, bool esperado) =>
+        Assert.Equal(esperado, ScreenStreamRules.ShouldSendPointer(mudou, TimeSpan.FromMilliseconds(ms)));
+
+    [Fact]
+    public void PonteiroAoVivo_PrimeiroEnvio_SemEnvioAnterior() =>
+        Assert.True(ScreenStreamRules.ShouldSendPointer(true, TimeSpan.MaxValue));
+
+    [Fact]
+    public void PonteiroAoVivo_Texto_FicaForaDaTela()
+    {
+        Assert.Equal("{\"p\":null}", ScreenStreamRules.PointerHiddenMessage);
+        Assert.True(ScreenStreamRules.InsideScreen(0, 0, 0, 0, 1920, 1080));
+        Assert.True(ScreenStreamRules.InsideScreen(1919, 1079, 0, 0, 1920, 1080));
+        Assert.False(ScreenStreamRules.InsideScreen(1920, 500, 0, 0, 1920, 1080));
+        Assert.False(ScreenStreamRules.InsideScreen(-1, 500, 0, 0, 1920, 1080));
+        Assert.True(ScreenStreamRules.InsideScreen(-100, 10, -1920, 0, 1920, 1080));
+    }
+
+    [Theory]
+    [InlineData(false, "normal", 1)]
+    [InlineData(false, "eco", 1)]
+    [InlineData(false, "alta", 1)]
+    [InlineData(true, "normal", 2)]
+    [InlineData(false, "fluida", 2)]
+    public void Credito_Maximo(bool pv, string q, int esperado) => Assert.Equal(esperado, ScreenStreamRules.MaxInFlight(pv, q));
+
+    [Theory]
+    [InlineData(0, 2, true)]
+    [InlineData(1, 2, true)]
+    [InlineData(2, 2, false)]
+    [InlineData(3, 2, false)]
+    [InlineData(0, 1, true)]
+    [InlineData(1, 1, false)]
+    public void Credito_NuncaMaisDoQueOMaximoSemConfirmacao(int emVoo, int max, bool esperado) =>
+        Assert.Equal(esperado, ScreenStreamRules.CanSend(emVoo, max));
 }

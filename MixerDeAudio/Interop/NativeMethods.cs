@@ -243,6 +243,7 @@ internal static partial class NativeMethods
 
     public const uint SRCCOPY = 0x00CC0020;
     public const uint CAPTUREBLT = 0x40000000;
+    public const int COLORONCOLOR = 3;
     public const int HALFTONE = 4;
     public const uint CURSOR_SHOWING = 1;
     public const uint DI_NORMAL = 3;
