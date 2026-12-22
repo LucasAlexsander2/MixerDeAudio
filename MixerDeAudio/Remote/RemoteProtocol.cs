@@ -16,7 +16,8 @@ public sealed record RemoteOutput(string Id, string Name, string Glyph, bool Act
 public sealed record RemoteRoute(string Id, string Glyph, string Name, bool Active);
 
 /// <summary>Mídia de um app (Fase 7, D9): faixa, estado e quais botões o app oferece.</summary>
-public sealed record RemoteMedia(string Title, string Artist, bool Playing, bool CanPrev, bool CanPlayPause, bool CanNext);
+public sealed record RemoteMedia(string Title, string Artist, bool Playing, bool CanPrev, bool CanPlayPause, bool CanNext,
+    double Position = 0, double Duration = 0, bool CanSeek = false);
 
 /// <summary>Um app (uma linha da janelinha). <paramref name="MediaOnly"/>: linha só de mídia (sem volume, mudo nem rotas).</summary>
 public sealed record RemoteApp(string IconId, string Key, string Name, int Volume, bool Muted, bool IsSystem, IReadOnlyList<RemoteRoute> Routes,
@@ -43,7 +44,13 @@ public sealed record RemoteScreen(int Index, int Width, int Height, bool Primary
 public sealed record RemotePcState(bool PowerOn = false, RemotePower? Power = null, RemoteProjection? Projection = null,
     bool InputOn = false, bool Awake = false, IReadOnlyList<RemoteScreen>? Screens = null,
     IReadOnlyList<string>? Shortcuts = null, bool InfoOn = false, RemoteSleep? Sleep = null,
-    IReadOnlyList<RemoteBrightness>? Brightness = null);
+    IReadOnlyList<RemoteBrightness>? Brightness = null, RemoteDock? Dock = null);
+
+/// <summary>Uma ação cadastrada no PC que o celular pode escolher (Fase 19, D6): só id, tipo (<c>app</c>, <c>site</c>, <c>tecla</c>) e nome; nunca o alvo.</summary>
+public sealed record RemoteDockAction(string Id, string Type, string Name);
+
+/// <summary>O <c>pc.dock</c> do estado (Fase 19, D6): microfone (<paramref name="MicAvailable"/> falso = sem microfone) e ações cadastradas.</summary>
+public sealed record RemoteDock(bool MicAvailable, bool MicMuted, IReadOnlyList<RemoteDockAction> Actions);
 
 /// <summary>Timer de sono em andamento (Fase 9c, D24): horário em que a música para (epoch ms) e segundos que faltam.</summary>
 public sealed record RemoteSleep(long AtMs, int RemainingSeconds);
@@ -61,6 +68,8 @@ public sealed record MasterMuteCommand(bool Muted) : RemoteCommand;
 public sealed record DefaultDeviceCommand(string DeviceId) : RemoteCommand;
 public sealed record RouteCommand(string App, string DeviceId) : RemoteCommand;
 public sealed record MediaCommand(string App, MediaAction Action) : RemoteCommand;
+/// <summary>Pular para <c>Seconds</c> (0 a 86400) na faixa do app (Fase 19c, D39).</summary>
+public sealed record MediaSeekCommand(string App, double Seconds) : RemoteCommand;
 /// <summary>Força um estado novo (a página manda ao abrir uma aba).</summary>
 public sealed record RefreshCommand : RemoteCommand;
 /// <summary>O celular pede para se desconectar.</summary>
@@ -100,6 +109,8 @@ public sealed record ClipReadCommand : RemoteCommand;
 public sealed record ClipWriteCommand(string Text) : RemoteCommand;
 /// <summary>Assina (ou cancela) o envio periódico de um grupo: <c>janelas</c> (D21) ou <c>info</c> (D27).</summary>
 public sealed record SubscribeCommand(string Group, bool On) : RemoteCommand;
+/// <summary>Ação do Stream Dock (Fase 19, D4): <c>Acao</c> é só um id do catálogo do PC; <c>V</c> (0 a 100) vale para slider e alternância.</summary>
+public sealed record DockCommand(string Acao, int? V) : RemoteCommand;
 
 /// <summary>Resultado da leitura de uma mensagem do celular.</summary>
 public enum ParseStatus
@@ -185,6 +196,9 @@ public static class RemoteProtocol
                     w.WriteBoolean("ant", md.CanPrev);
                     w.WriteBoolean("pp", md.CanPlayPause);
                     w.WriteBoolean("prox", md.CanNext);
+                    w.WriteNumber("pos", Math.Round(Math.Max(0, md.Position), 1));
+                    w.WriteNumber("dur", Math.Round(Math.Max(0, md.Duration), 1));
+                    w.WriteBoolean("buscar", md.CanSeek);
                     w.WriteEndObject();
                 }
                 else
@@ -236,6 +250,25 @@ public static class RemoteProtocol
                         w.WriteEndObject();
                     }
                     w.WriteEndArray();
+                }
+                if (pc.Dock is { } dk)
+                {
+                    w.WriteStartObject("dock");
+                    w.WriteStartObject("mic");
+                    w.WriteBoolean("disp", dk.MicAvailable);
+                    w.WriteBoolean("mudo", dk.MicAvailable && dk.MicMuted);
+                    w.WriteEndObject();
+                    w.WriteStartArray("acoes");
+                    foreach (var a in dk.Actions)
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("id", a.Id);
+                        w.WriteString("tipo", a.Type);
+                        w.WriteString("nome", a.Name);
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                    w.WriteEndObject();
                 }
                 if (pc.InputOn) w.WriteBoolean("acordado", pc.Awake);
                 if (pc.Shortcuts is { } sh)
@@ -367,6 +400,25 @@ public static class RemoteProtocol
             w.WriteNumber("total", Math.Max(0, info.DiskTotal));
             w.WriteEndObject();
             if (info.Gpu is { } gpu) w.WriteNumber("gpu", Math.Clamp(gpu, 0, 100));
+            // Fase 19c, D40: temperatura da GPU em °C (nulo = sem leitura); a da CPU não existe sem driver de kernel
+            if (info.GpuTemp is { } tgpu) w.WriteNumber("tgpu", Math.Clamp(tgpu, 0, 150)); else w.WriteNull("tgpu");
+            w.WriteNull("tcpu");
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
+    }
+
+    /// <summary>Resposta a uma ação de um toque (Fase 19, D5): <c>{"t":"dock-ok","acao":"id","ok":bool,"erro":"..."}</c>; <c>erro</c> só quando falhou.</summary>
+    public static string BuildDockOk(string action, bool ok, string? error = null)
+    {
+        using var stream = new MemoryStream();
+        using (var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            w.WriteStartObject();
+            w.WriteString("t", "dock-ok");
+            w.WriteString("acao", action);
+            w.WriteBoolean("ok", ok);
+            if (!ok && error is not null) w.WriteString("erro", error);
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.GetBuffer(), 0, (int)stream.Length);
@@ -431,6 +483,10 @@ public static class RemoteProtocol
                     MediaAction? ma = acao switch { "ant" => MediaAction.Previous, "pp" => MediaAction.PlayPause, "prox" => MediaAction.Next, _ => null };
                     if (ma is null) return ParseStatus.InvalidFields;
                     command = new MediaCommand(mapp, ma.Value);
+                    return ParseStatus.Ok;
+                case "buscar":
+                    if (!Str(root, "app", out var bapp) || !Dbl(root, "s", out var bsec) || bsec < 0 || bsec > 86400) return ParseStatus.InvalidFields;
+                    command = new MediaSeekCommand(bapp, bsec);
                     return ParseStatus.Ok;
                 case "atualizar":
                     command = new RefreshCommand();
@@ -549,6 +605,17 @@ public static class RemoteProtocol
                 case "assinar":
                     if (!Str(root, "g", out var sgroup) || sgroup is not ("janelas" or "info") || !Bool(root, "on", out var son)) return ParseStatus.InvalidFields;
                     command = new SubscribeCommand(sgroup, son);
+                    return ParseStatus.Ok;
+                case "dock":
+                    // acao: só o id do catálogo (formato fixo, até 40); v opcional, inteiro de 0 a 100 (fora disso é recusado, nunca cortado)
+                    if (!Str(root, "acao", out var dacao) || !DockCatalog.IsValidId(dacao)) return ParseStatus.InvalidFields;
+                    int? dv = null;
+                    if (root.TryGetProperty("v", out var dvEl))
+                    {
+                        if (dvEl.ValueKind != JsonValueKind.Number || !dvEl.TryGetInt32(out var dvi) || dvi < 0 || dvi > 100) return ParseStatus.InvalidFields;
+                        dv = dvi;
+                    }
+                    command = new DockCommand(dacao, dv);
                     return ParseStatus.Ok;
                 default:
                     return ParseStatus.UnknownType;

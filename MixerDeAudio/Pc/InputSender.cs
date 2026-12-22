@@ -72,6 +72,14 @@ internal static class InputSender
         NativeMethods.SendInputs(inputs);
     }
 
+    /// <summary>Tecla de mídia global (VK_MEDIA_*): aperta e solta (Fase 19, D4).</summary>
+    public static void MediaKey(string name)
+    {
+        ushort vk = name switch { "prox" => 0xB0, "ant" => 0xB1, "pp" => 0xB3, _ => 0 };
+        if (vk == 0) return;
+        Send(new[] { new KeyEvent(false, vk, false, true), new KeyEvent(false, vk, true, true) });
+    }
+
     private static (uint Down, uint Up) Flags(MouseButton button) => button switch
     {
         MouseButton.Right => (NativeMethods.MOUSEEVENTF_RIGHTDOWN, NativeMethods.MOUSEEVENTF_RIGHTUP),

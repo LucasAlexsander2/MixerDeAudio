@@ -21,6 +21,8 @@ internal static partial class CoreAudioCom
     internal static readonly Guid NoContext = Guid.Empty;
 
     internal const int Render = 0;
+    internal const int Capture = 1;
+    internal const int RoleConsole = 0;
     internal const int RoleMultimedia = 1;
     internal const int StateActive = 1;
 
@@ -91,6 +93,14 @@ internal sealed class CoreEnumerator : IDisposable
         {
             CoreAudioCom.Release(device);
         }
+    }
+
+    /// <summary>Microfone padrão (papel Console, entrada), ou nulo se o PC não tem nenhum. Quem chama dá Dispose (Fase 19, D7).</summary>
+    public CoreDevice? GetDefaultCaptureDevice()
+    {
+        if (_enumerator is null) return null;
+        var hr = _enumerator.GetDefaultAudioEndpoint(CoreAudioCom.Capture, CoreAudioCom.RoleConsole, out var device);
+        return hr != 0 ? null : new CoreDevice(device);
     }
 
     /// <summary>Saídas de áudio ativas. A coleção devolvida tem que receber Dispose.</summary>

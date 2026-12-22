@@ -29,6 +29,12 @@ public sealed record PhoneItemView(string Hash, string Name, string LastUse)
     public string Label => $"{Name} · último uso {LastUse}";
 }
 
+/// <summary>Uma ação do Stream Dock na lista das Configurações (Fase 19): id, nome e tipo em texto.</summary>
+public sealed record DockItemView(string Id, string Name, string TypeName)
+{
+    public string Label => $"{Name} · {TypeName}";
+}
+
 /// <summary>Uma saída na lista de favoritas da página de configurações (D9).</summary>
 public sealed class FavoriteItemViewModel : ObservableObject
 {
@@ -116,6 +122,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         RefreshRemote();
         if (_updates is not null) _updates.Changed += OnUpdateChanged;
         LoadNotes();
+        RebuildDock();
     }
 
     public ObservableCollection<FavoriteItemViewModel> Favorites { get; } = new();
@@ -436,6 +443,49 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
     public bool ToolShortcuts { get => IsTool(RemoteTools.Shortcuts); set => SetTool(RemoteTools.Shortcuts, value); }
     public bool ToolTransfer { get => IsTool(RemoteTools.Transfer); set => SetTool(RemoteTools.Transfer, value); }
     public bool ToolInfo { get => IsTool(RemoteTools.Info); set => SetTool(RemoteTools.Info, value); }
+    public bool ToolDock { get => IsTool(RemoteTools.Dock); set => SetTool(RemoteTools.Dock, value); }
+
+    // ---- Stream Dock (Fase 19, D8): o cadastro de apps, sites e teclas só acontece aqui, no PC, com validação ----
+
+    /// <summary>Ações cadastradas, na ordem do cadastro.</summary>
+    public ObservableCollection<DockItemView> DockItems { get; } = new();
+
+    private string _dockMessage = "";
+    public string DockMessage { get => _dockMessage; private set => SetProperty(ref _dockMessage, value); }
+
+    public Visibility DockEmptyVisibility => DockItems.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+
+    private void RebuildDock()
+    {
+        DockItems.Clear();
+        foreach (var e in _store.Current.AcoesDock) DockItems.Add(new DockItemView(e.Id, e.Nome, DockTypeName(e.Tipo)));
+        OnPropertyChanged(nameof(DockEmptyVisibility));
+    }
+
+    private static string DockTypeName(string tipo) => tipo switch { DockCatalog.TypeApp => "programa", DockCatalog.TypeSite => "site", _ => "tecla" };
+
+    /// <summary>Cadastra um programa (<c>.exe</c> ou <c>.lnk</c>), um site ou uma tecla; mostra o motivo se o catálogo recusar.</summary>
+    public bool AddDock(string tipo, string? alvo)
+    {
+        if (!DockCatalog.TryAdd(_store.Current.AcoesDock, tipo, alvo, null, out var list, out var error))
+        {
+            DockMessage = error;
+            return false;
+        }
+        _store.Update(s => s with { AcoesDock = list });
+        Log.Write($"dock: acao cadastrada ({tipo})"); // sem o caminho nem o endereço
+        DockMessage = "";
+        RebuildDock();
+        return true;
+    }
+
+    public void RemoveDock(string id)
+    {
+        _store.Update(s => s with { AcoesDock = DockCatalog.Remove(s.AcoesDock, id) });
+        Log.Write("dock: acao removida");
+        DockMessage = "";
+        RebuildDock();
+    }
 
     private bool IsTool(string id) => RemoteTools.IsEnabled(_store.Current.FerramentasCelular, id);
 

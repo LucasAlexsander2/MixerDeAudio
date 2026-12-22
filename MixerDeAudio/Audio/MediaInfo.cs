@@ -38,9 +38,33 @@ public sealed record MediaInfo(
     bool CanPrev,
     bool CanNext,
     bool CanPlayPause,
-    string? Key = null)
+    string? Key = null,
+    double PositionSeconds = 0,
+    double DurationSeconds = 0,
+    bool CanSeek = false,
+    DateTimeOffset? PositionAt = null)
 {
     public bool IsPlaying => Status == MediaStatus.Playing;
+
+    /// <summary>
+    /// Posição da faixa agora (Fase 19c, D38), em segundos: a lida mais o tempo desde <paramref name="updatedAt"/> se está
+    /// tocando, cortada em [0, duração]. Sem duração (0 ou inválida), só não é negativa.
+    /// </summary>
+    public static double PositionNow(double position, double duration, bool playing, DateTimeOffset? updatedAt, DateTimeOffset now)
+    {
+        var p = double.IsFinite(position) ? position : 0;
+        if (playing && updatedAt is { } at)
+        {
+            var elapsed = (now - at).TotalSeconds;
+            if (elapsed > 0 && double.IsFinite(elapsed)) p += elapsed;
+        }
+        var d = double.IsFinite(duration) && duration > 0 ? duration : 0;
+        if (d > 0 && p > d) p = d;
+        return p < 0 ? 0 : p;
+    }
+
+    /// <summary>Posição de agora desta mídia (ver <see cref="PositionNow(double,double,bool,DateTimeOffset?,DateTimeOffset)"/>).</summary>
+    public double PositionAtNow(DateTimeOffset now) => PositionNow(PositionSeconds, DurationSeconds, IsPlaying, PositionAt, now);
 
     /// <summary>"Título · Artista"; sem artista só o título; título vazio vira o nome do app.</summary>
     public string Text(string appName)

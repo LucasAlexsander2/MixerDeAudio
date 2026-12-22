@@ -82,4 +82,53 @@ internal sealed class RealPc : IPcActions
     public string? ReadClipboard() => ClipboardBridge.ReadText();
 
     public bool WriteClipboard(string text) => ClipboardBridge.WriteText(text);
+
+    // ---- Stream Dock (Fase 19): só alvos já cadastrados e conferidos chegam aqui; nunca texto da rede ----
+
+    public void MediaKey(string name) => InputSender.MediaKey(name);
+
+    public void OpenApp(string path)
+    {
+        using var p = Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+    }
+
+    public void OpenSite(string url)
+    {
+        using var p = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+    }
+
+    public void OpenBrowser()
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("about:blank") { UseShellExecute = true });
+        }
+        catch (Exception)
+        {
+            // Sem associação para about:blank: abre o navegador padrão numa página fixa
+            using var p = Process.Start(new ProcessStartInfo("https://www.google.com") { UseShellExecute = true });
+        }
+    }
+
+    private MixerDeAudio.Audio.CaptureMute? _mic;
+    private readonly object _micLock = new();
+
+    public event Action? MicChanged;
+
+    private MixerDeAudio.Audio.CaptureMute Mic()
+    {
+        lock (_micLock)
+        {
+            if (_mic is null)
+            {
+                _mic = new MixerDeAudio.Audio.CaptureMute();
+                _mic.Changed += () => MicChanged?.Invoke();
+            }
+            return _mic;
+        }
+    }
+
+    public bool TryReadMic(out bool muted) => Mic().TryRead(out muted);
+
+    public bool SetMicMute(bool muted) => Mic().TrySet(muted);
 }

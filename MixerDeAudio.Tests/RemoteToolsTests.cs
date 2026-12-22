@@ -29,8 +29,8 @@ public class RemoteToolsTests
     // ---- Grupos (D1) ----
 
     [Fact]
-    public void Grupos_SaoOitoComIdsFixos() =>
-        Assert.Equal(new[] { "energia", "monitores", "entrada", "tela", "janelas", "atalhos", "transferencia", "estado" }, RemoteTools.All);
+    public void Grupos_SaoNoveComIdsFixos() =>
+        Assert.Equal(new[] { "energia", "monitores", "entrada", "tela", "janelas", "atalhos", "transferencia", "estado", "dock" }, RemoteTools.All);
 
     [Fact]
     public void Normalize_NuloEVazio_TudoDesligado()
@@ -62,9 +62,9 @@ public class RemoteToolsTests
     }
 
     [Fact]
-    public void Configuracao_Padrao_TemTudoDesligado()
+    public void Configuracao_Padrao_TemSoOStreamDockLigado()
     {
-        Assert.Empty(AppSettings.Default.FerramentasCelular);
+        Assert.Equal(new[] { "dock" }, AppSettings.Default.FerramentasCelular);
         Assert.Empty(AppSettings.Parse("{\"Versao\":1}").FerramentasCelular);
     }
 

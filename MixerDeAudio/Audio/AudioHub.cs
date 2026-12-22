@@ -276,6 +276,9 @@ internal sealed class AudioHub
     /// <summary>Próxima faixa no app com esse AUMID (D5).</summary>
     public void MediaNext(string aumid) => _mediaMonitor?.Execute(aumid, MediaAction.Next);
 
+    /// <summary>Pula para <paramref name="seconds"/> na faixa do app com esse AUMID (Fase 19c, D39); devolve se o app aceitou.</summary>
+    public Task<bool> MediaSeekAsync(string aumid, double seconds) => _mediaMonitor is null ? Task.FromResult(false) : _mediaMonitor.SeekAsync(aumid, seconds);
+
     /// <summary>Pausa todos os apps de mídia que estão tocando (Fase 9c, D24). Precisa de dono no hub; sem monitor devolve 0.</summary>
     public Task<int> PauseAllMediaAsync() => _mediaMonitor?.PauseAllAsync() ?? Task.FromResult(0);
 

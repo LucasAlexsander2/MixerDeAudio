@@ -1,0 +1,193 @@
+/* Stream Dock (Fase 19a). Minimalista: sem gradiente nem sombra, teclas quadradas de raio 16 px, transições de 120 ms só no toque e no estado. */
+.dock-aberto .app{max-width:none;box-shadow:none}
+
+.dock{--destaque:var(--dock-c0);--gap:10px;
+  --dk-bg:var(--bg);--dk-tecla:var(--surface);--dk-linha:var(--line);--dk-fg:var(--fg);--dk-mudo:var(--muted);--dk-tinta:var(--dock-tinta);
+  background:var(--dk-bg);color:var(--dk-fg);overflow:hidden;touch-action:manipulation;padding-bottom:max(10px,env(safe-area-inset-bottom,0px))}
+.dock[data-tema="claro"]{--dk-bg:var(--dock-claro-bg);--dk-tecla:var(--dock-claro-tecla);--dk-linha:var(--dock-claro-linha);--dk-fg:var(--dock-claro-fg);--dk-mudo:var(--dock-claro-mudo)}
+@media (prefers-color-scheme:light){
+  .dock[data-tema="auto"]{--dk-bg:var(--dock-claro-bg);--dk-tecla:var(--dock-claro-tecla);--dk-linha:var(--dock-claro-linha);--dk-fg:var(--dock-claro-fg);--dk-mudo:var(--dock-claro-mudo)}
+}
+
+/* topo */
+.dk-topo{display:flex;align-items:center;gap:8px;height:52px;flex:none}
+.dk-btn{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;color:var(--dk-mudo);transition:background-color 120ms,transform 120ms}
+.dk-btn:active{background:var(--dk-linha);transform:scale(.94)}
+.dk-topo .dk-btn:first-child{margin-left:-8px}
+.dk-faixa{flex:1;min-width:0;text-align:center;font-size:12px;font-weight:600;color:var(--dk-mudo);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-faixa[hidden]{display:block!important;visibility:hidden}
+
+/* grade: as teclas são quadradas; --lado vem do JS (largura útil / colunas) */
+.dk-caixa{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;touch-action:pan-y}
+.dk-grade{position:relative;display:grid;grid-template-columns:repeat(var(--col,4),var(--lado,72px));grid-auto-rows:var(--lado,72px);grid-auto-flow:dense;
+  gap:var(--gap);justify-content:center;align-content:start}
+
+/* tecla */
+.dk-tecla{--cor:var(--destaque);position:relative;overflow:hidden;border-radius:16px;background:var(--dk-tecla);border:1px solid var(--dk-linha);
+  padding:10px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;min-width:44px;min-height:44px;
+  user-select:none;-webkit-user-select:none;cursor:pointer;
+  transition:transform 120ms,background-color 120ms,border-color 120ms,color 120ms,opacity 120ms}
+.dk-tecla .ic{width:24px;height:24px;color:var(--dk-fg);position:relative}
+.dk-tecla .dk-nome{position:relative;max-width:100%;font-size:12px;font-weight:600;line-height:1.2;color:var(--dk-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-tecla .dk-motivo{position:relative;max-width:100%;font-size:10px;line-height:1.2;color:var(--dk-mudo);overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal}
+.dk-tecla:focus-visible{outline:2px solid var(--cor);outline-offset:2px}
+.dk-tecla.indisp{opacity:.5;cursor:default}
+.dk-tecla.off{opacity:.4;pointer-events:none}
+
+/* ação: feedback ao tocar e resultado */
+.dk-acao:active{transform:scale(.95);border-color:var(--cor)}
+.dk-acao.enviando{border-color:var(--cor)}
+.dk-acao.ok{border-color:var(--ok);color:var(--ok)}
+.dk-acao.ok .ic{color:var(--ok)}
+.dk-acao.erro{border-color:var(--danger)}
+.dk-acao.erro .ic{color:var(--danger)}
+
+/* alternância: ativo = fundo na cor + ícone trocado; inativo = tecla neutra */
+.dk-toggle:active{transform:scale(.95)}
+.dk-toggle.ativo{background:var(--cor);border-color:var(--cor)}
+.dk-toggle.ativo .ic,.dk-toggle.ativo .dk-nome{color:var(--dk-tinta)}
+
+/* slider: o enchimento mostra o valor; arrastar em qualquer ponto */
+.dk-slider{touch-action:none;cursor:ew-resize}
+.dk-slider.vertical{cursor:ns-resize}
+.dk-enchimento{position:absolute;left:0;bottom:0;background:var(--cor);opacity:.3;pointer-events:none}
+.dk-slider.horizontal .dk-enchimento{top:0;width:var(--p,0%)}
+.dk-slider.vertical .dk-enchimento{right:0;height:var(--p,0%)}
+.dk-slider.indisp .dk-enchimento{display:none}
+.dk-slider .dk-valor{position:absolute;top:10px;right:12px;font-size:13px;color:var(--dk-fg);pointer-events:none}
+
+/* edição (19b): contorno tracejado e camada que captura o toque */
+.dk-so-edicao{display:none}
+.dock.editando .dk-so-normal{display:none}
+.dock.editando .dk-so-edicao{display:grid}
+.dock.editando .dk-faixa{flex:1}
+.dk-btn:disabled{opacity:.35;pointer-events:none}
+.dk-btn.dk-texto{width:auto;padding:0 14px;font-size:14px;font-weight:600;color:var(--dk-fg)}
+.dk-tecla.edita{border-style:dashed;border-color:var(--dk-mudo);cursor:grab}
+.dk-capa{position:absolute;inset:0;z-index:2;touch-action:pan-y;cursor:grab}
+.dk-capa:focus-visible{outline:2px solid var(--cor);outline-offset:-2px;border-radius:16px}
+.dk-tecla.arrastando{z-index:4;border-style:solid;border-color:var(--cor);opacity:.95;cursor:grabbing}
+.dk-mais{border-radius:16px;border:1px dashed var(--dk-mudo);background:transparent;color:var(--dk-mudo);display:grid;place-items:center;min-width:44px;min-height:44px;transition:transform 120ms,background-color 120ms}
+.dk-mais:active{transform:scale(.95);background:var(--dk-linha)}
+.dk-mais .ic{width:28px;height:28px}
+
+/* abas das páginas */
+.dk-abas{display:flex;gap:8px;overflow-x:auto;flex:none;padding:0 0 8px;scrollbar-width:none;touch-action:pan-x}
+.dk-abas::-webkit-scrollbar{display:none}
+.dk-aba{flex:none;height:44px;min-width:44px;padding:0 16px;border-radius:12px;border:1px solid var(--dk-linha);background:var(--dk-tecla);color:var(--dk-mudo);font-size:14px;font-weight:600;
+  display:grid;place-items:center;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:background-color 120ms,color 120ms,border-color 120ms}
+.dk-aba[aria-selected="true"]{border-color:var(--destaque);color:var(--dk-fg)}
+.dk-aba:active{background:var(--dk-linha)}
+.dk-aba-mais{padding:0;width:44px;border-style:dashed}
+.dk-aba-mais .ic{width:22px;height:22px}
+
+/* aviso "Removido · Desfazer" */
+.dk-desfazer{position:absolute;left:50%;bottom:max(16px,env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:6;max-width:calc(100% - 32px);
+  background:var(--fg);color:var(--bg);border-radius:22px;padding:0 6px 0 16px;min-height:44px;display:flex;align-items:center;font-size:13px;font-weight:600;white-space:nowrap}
+.dk-desfazer[hidden]{display:none}
+.dk-desfazer button{height:44px;padding:0 12px;font-weight:700;text-decoration:underline;color:inherit}
+
+/* editor */
+.dk-config .cartao>*{flex:none}
+.dk-campo{width:100%;height:48px;border-radius:var(--canto-botao);border:1px solid var(--line);background:var(--surface);color:var(--fg);padding:0 12px;font-size:16px;user-select:text;-webkit-user-select:text}
+.dk-dica{margin:0;font-size:12px;color:var(--muted)}
+.dk-icones{display:grid;grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:6px}
+.dk-ic{height:44px;border-radius:12px;border:1px solid var(--line);background:var(--surface);display:grid;place-items:center;transition:background-color 120ms,border-color 120ms}
+.dk-ic .ic{width:22px;height:22px}
+.dk-ic[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+.dk-editor .cartao .linha{display:flex;gap:var(--espaco)}
+.dk-editor .cartao .linha .botao,.dk-config .cartao .linha .botao{flex:1}
+.dk-cheio{width:100%}
+.dk-cores .chip{align-self:center}
+
+/* escurecer: camada sobre o dock; o primeiro toque só a remove */
+.dk-escuro{position:absolute;inset:0;z-index:5;background:var(--dock-preto);opacity:.85;touch-action:none;transition:opacity 160ms}
+
+/* configurações */
+.dk-config .cartao{max-height:92%;overflow-y:auto}
+.dk-cores{display:flex;flex-wrap:wrap;gap:10px}
+.dk-cor{width:44px;height:44px;border-radius:50%;background:var(--c);border:2px solid transparent;transition:transform 120ms}
+.dk-cor:active{transform:scale(.92)}
+.dk-cor[aria-pressed="true"]{border-color:var(--fg);outline:2px solid var(--c);outline-offset:-6px}
+
+/* deitado no celular: topo mais baixo */
+@media (orientation:landscape) and (max-height:520px){
+  .dock{padding-top:calc(env(safe-area-inset-top,0px) + 4px)}
+  .dk-topo{height:48px}
+}
+
+/* diagnóstico da tela ligada (D42) */
+.dk-diag{display:flex;flex-direction:column;gap:4px;padding:2px 0}
+.dk-diag-texto{font-size:13px;font-weight:600;color:var(--fg)}
+.dk-diag[data-metodo="nenhum"] .dk-diag-texto{color:var(--muted)}
+.dk-dica[hidden]{display:none}
+
+/* widgets (19c): mesma tecla, conteúdo próprio; sem gradiente nem sombra */
+.dk-widget{cursor:default;padding:10px;justify-content:flex-start}
+.dk-widget.edita{cursor:grab}
+.dkw{width:100%;height:100%;min-width:0;display:flex;flex-direction:column;justify-content:space-between;position:relative}
+.dkw-rotulo{font-size:12px;font-weight:600;color:var(--dk-mudo)}
+.dkw-extra{font-size:12px;color:var(--dk-mudo);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dkw-motivo-w{font-size:11px;line-height:1.25;color:var(--dk-mudo)}
+.dkw-grande{font-size:34px;font-weight:500;line-height:1}
+.dkw-grande[hidden],.dkw-extra[hidden],.dkw-motivo-w[hidden]{display:none}
+
+/* relógio */
+.dkw-relogio{justify-content:center;gap:2px}
+.dkw-hora{font-size:28px;font-weight:500;line-height:1.1;color:var(--dk-fg);white-space:nowrap}
+.dkw-data{font-size:12px;font-weight:600;color:var(--dk-mudo);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dkz-1x1 .dkw-hora{font-size:22px}
+.dkz-2x2 .dkw-hora{font-size:38px}
+
+/* PC */
+.dkw-linhas{display:flex;flex-direction:column;gap:8px;justify-content:space-around;flex:1}
+.dkw-linha{display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:8px;row-gap:3px}
+.dkw-num{font-size:14px;color:var(--dk-fg)}
+.dkw-medida{grid-column:1 / -1;height:4px;border-radius:2px;background:var(--dk-linha);overflow:hidden}
+.dkw-medida i{display:block;height:100%;width:0;background:var(--cor);transition:width 120ms}
+.dkw-pc .dkw-extra{margin-top:6px}
+
+/* temperatura: a cor segue a faixa */
+.dkw-temp{justify-content:space-between}
+.dkw-temp[data-faixa="normal"] .dkw-grande{color:var(--dock-temp-normal)}
+.dkw-temp[data-faixa="quente"] .dkw-grande{color:var(--dock-temp-quente)}
+.dkw-temp[data-faixa="critica"] .dkw-grande{color:var(--dock-temp-critica)}
+.dkw-temp[data-faixa="nd"] .dkw-grande{color:var(--dk-mudo)}
+
+/* música */
+.dkw-musica{gap:4px;justify-content:space-between}
+.dkm-titulo{font-size:14px;font-weight:700;line-height:1.2;color:var(--dk-fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dkm-artista{font-size:12px;color:var(--dk-mudo);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dkw-musica.vazio .dkm-titulo{color:var(--dk-mudo);font-weight:600}
+.dkm-controles{display:flex;align-items:center;justify-content:center;gap:8px}
+.dkm-btn{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:var(--dk-fg);border:1px solid var(--dk-linha);transition:background-color 120ms,transform 120ms}
+.dkm-btn:active{background:var(--dk-linha);transform:scale(.94)}
+.dkm-btn:disabled{opacity:.35;pointer-events:none}
+.dkm-btn .ic{width:22px;height:22px}
+.dkm-pp{background:var(--cor);border-color:var(--cor);color:var(--dk-tinta)}
+.dkm-pp:active{background:var(--cor);opacity:.8}
+.dkm-pp .ic{color:var(--dk-tinta)}
+.dkm-linha{display:flex;align-items:center;gap:8px}
+.dkm-barra{flex:1;min-width:0;height:44px;display:flex;align-items:center;touch-action:none;cursor:pointer}
+.dkm-trilho{position:relative;width:100%;height:4px;border-radius:2px;background:var(--dk-linha)}
+.dkm-enche{position:absolute;left:0;top:0;bottom:0;width:var(--f,0%);border-radius:2px;background:var(--cor)}
+.dkm-ponto{position:absolute;top:50%;left:var(--f,0%);width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:var(--cor);transition:transform 120ms}
+.dkm-barra.arrastando .dkm-ponto{transform:scale(1.4)}
+.dkm-barra:focus-visible{outline:2px solid var(--cor);outline-offset:-2px;border-radius:8px}
+.dkm-barra.desativada{cursor:default;opacity:.5}
+.dkm-barra.desativada .dkm-ponto{display:none}
+.dkm-tempo{flex:none;font-size:11px;color:var(--dk-mudo);white-space:nowrap}
+.dkm-motivo{font-size:11px;color:var(--dk-mudo)}
+.dkm-motivo[hidden],.dkm-tempo[hidden]{display:none}
+/* 2x1: só play/pause, sem artista, barra fina e sem a linha do motivo (o motivo fica no title da barra) */
+.dkw-musica.sz-2x1 .dkm-ant,.dkw-musica.sz-2x1 .dkm-prox,.dkw-musica.sz-2x1 .dkm-motivo{display:none}
+.dkw-musica.sz-2x1{flex-direction:row;flex-wrap:wrap;align-content:space-between}
+.dkw-musica.sz-2x1 .dkm-titulo{flex:1 1 100%;font-size:13px}
+.dkw-musica.sz-2x1 .dkm-controles{order:2;flex:none;gap:0}
+.dkw-musica.sz-2x1 .dkm-linha{order:3;flex:1;min-width:0}
+.dkw-musica.sz-2x1 .dkm-trilho{height:3px}
+.dkw-musica.sz-2x1 .dkm-tempo{font-size:10px}
+.dkw-musica.sz-2x1 .dkm-pp{width:44px;height:44px}
+
+/* botão do modo na Início */
+.inicio-acoes{display:flex;gap:8px;align-items:center}

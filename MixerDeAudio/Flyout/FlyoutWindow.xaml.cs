@@ -281,7 +281,7 @@ public sealed partial class FlyoutWindow : Window
     public void ShowSettings()
     {
         if (!_open || _settingsView is not null) return;
-        _settingsView = new SettingsView(App.Settings, _hub.Devices, App.Remote);
+        _settingsView = new SettingsView(App.Settings, _hub.Devices, App.Remote, WindowNative.GetWindowHandle(this));
         _settingsView.BackRequested += ShowMain;
         SettingsHost.Children.Add(_settingsView);
         SettingsHost.Visibility = Visibility.Visible;

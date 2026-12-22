@@ -208,6 +208,58 @@
                                       Header="Área de transferência e arquivos" OnContent="Ligado" OffContent="Desligado" IsOn="{x:Bind Model.ToolTransfer, Mode=TwoWay}" />
                         <ToggleSwitch AutomationProperties.AutomationId="ToolInfo" AutomationProperties.Name="Estado do PC e timer de sono"
                                       Header="Estado do PC e timer de sono" OnContent="Ligado" OffContent="Desligado" IsOn="{x:Bind Model.ToolInfo, Mode=TwoWay}" />
+
+                        <!-- Stream Dock (Fase 19, D8): o cadastro só existe aqui, no PC -->
+                        <TextBlock Text="Stream Dock" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+                        <ToggleSwitch AutomationProperties.AutomationId="ToolDock" AutomationProperties.Name="Stream Dock"
+                                      Header="Stream Dock no celular" OnContent="Ligado" OffContent="Desligado" IsOn="{x:Bind Model.ToolDock, Mode=TwoWay}" />
+                        <TextBlock Text="Programas, sites e teclas que o celular pode acionar. O celular só escolhe da lista: quem cadastra é você, aqui."
+                                   TextWrapping="Wrap" Opacity="0.7" FontSize="12" />
+                        <TextBlock AutomationProperties.AutomationId="DockEmpty" Text="Nenhuma ação cadastrada."
+                                   Visibility="{x:Bind Model.DockEmptyVisibility, Mode=OneWay}" Opacity="0.7" FontSize="12" />
+                        <ItemsControl x:Name="DockList" AutomationProperties.AutomationId="DockList"
+                                      AutomationProperties.Name="Ações do Stream Dock" AutomationProperties.AccessibilityView="Content"
+                                      ItemsSource="{x:Bind Model.DockItems}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:DockItemView">
+                                    <Grid ColumnSpacing="8" MinHeight="36">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock AutomationProperties.AutomationId="DockItemName" Text="{x:Bind Label}"
+                                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <Button Grid.Column="1" AutomationProperties.AutomationId="DockItemRemove"
+                                                AutomationProperties.Name="Remover" Content="Remover"
+                                                Tag="{x:Bind Id}" Click="OnDockRemoveClick" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button AutomationProperties.AutomationId="DockAddApp" AutomationProperties.Name="Procurar programa"
+                                Content="Procurar programa…" Click="OnDockAddAppClick" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="DockSiteBox" AutomationProperties.AutomationId="DockSiteBox" AutomationProperties.Name="Endereço do site"
+                                     PlaceholderText="https://exemplo.com" MaxLength="500" />
+                            <Button Grid.Column="1" AutomationProperties.AutomationId="DockAddSite" AutomationProperties.Name="Adicionar site"
+                                    Content="Adicionar site" Click="OnDockAddSiteClick" />
+                        </Grid>
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="DockKeyBox" AutomationProperties.AutomationId="DockKeyBox" AutomationProperties.Name="Tecla ou combinação"
+                                     PlaceholderText="ctrl+c" MaxLength="40" />
+                            <Button Grid.Column="1" AutomationProperties.AutomationId="DockAddKey" AutomationProperties.Name="Adicionar tecla"
+                                    Content="Adicionar tecla" Click="OnDockAddKeyClick" />
+                        </Grid>
+                        <TextBlock AutomationProperties.AutomationId="DockMessage" Text="{x:Bind Model.DockMessage, Mode=OneWay}"
+                                   TextWrapping="Wrap" FontSize="12" />
                     </StackPanel>
                 </StackPanel>
 

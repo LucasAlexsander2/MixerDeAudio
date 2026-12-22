@@ -31,7 +31,8 @@ internal sealed class RemoteServer : IDisposable
     public const int FirstPort = RemoteRules.FirstPort;
     public const int LastPort = RemoteRules.LastPort;
     private static readonly TimeSpan PortWait = TimeSpan.FromSeconds(1); // espaço entre tentativas na porta salva (D12)
-    private const int PortAttempts = 10; // 10 tentativas, uma por segundo: até 10 s
+    private const int PortAttempts = 60; // 60 tentativas, uma por segundo: até 60 s (depois de ligar o PC a porta pode demorar a soltar)
+    private static readonly TimeSpan ReclaimEvery = TimeSpan.FromSeconds(15); // numa porta provisória, volta à fixa assim que ela liberar
     private const int MaxOpenRequests = 32;
     private const string NewPageResource = "MixerDeAudio.Web/app/index.html";
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> AssetETags = new(); // D5/D21: só o ETag fica na memória
@@ -159,7 +160,7 @@ internal sealed class RemoteServer : IDisposable
 
             // D12: a porta salva primeiro. Se estiver ocupada (TIME_WAIT de um fechamento recente), espera até 10 s
             // sem travar a tela e só então passa às outras da faixa.
-            var order = RemoteRules.PortOrder(_settings.Current.PortaCelular);
+            var order = RemoteRules.PortOrder(RemoteRules.FirstPort); // porta fixa: a salva só vale para arquivos antigos, nunca é trocada
             if (TryBind(order[0])) return;
             _starting = true;
             _startCts = new CancellationTokenSource();
@@ -197,7 +198,6 @@ internal sealed class RemoteServer : IDisposable
         _listener = listener;
         Port = port;
         _cts = new CancellationTokenSource();
-        if (port != _settings.Current.PortaCelular) _settings.Update(s => s with { PortaCelular = port });
         Log.Write($"celular: servidor ligado em {address}:{port}");
         _ = AcceptLoopAsync(listener, _cts.Token);
         return true;
@@ -215,7 +215,12 @@ internal sealed class RemoteServer : IDisposable
                 if (TryBind(order[0])) return;
             }
             for (var i = 1; i < order.Count; i++)
-                if (TryBind(order[i])) return;
+                if (TryBind(order[i]))
+                {
+                    Log.Write($"celular: usando a porta provisoria {order[i]}; a fixa {order[0]} segue ocupada");
+                    await ReclaimFixedAsync(order[0], ct);
+                    return;
+                }
             Log.Write($"ERRO celular: nenhuma porta livre de {FirstPort} a {LastPort}");
         }
         catch (OperationCanceledException) { }
@@ -232,6 +237,28 @@ internal sealed class RemoteServer : IDisposable
                 _startCts = null;
             }
             StateChanged?.Invoke();
+        }
+    }
+
+    /// <summary>Numa porta provisória: a cada 15 s confere se a fixa liberou; se sim, passa para ela (os celulares reconectam sozinhos).</summary>
+    private async Task ReclaimFixedAsync(int fixedPort, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && IsRunning && Port != fixedPort)
+        {
+            await Task.Delay(ReclaimEvery, ct);
+            if (!IsRunning || Port == fixedPort) return;
+            var address = _localOnly ? IPAddress.Loopback : IPAddress.Any;
+            var probe = new TcpListener(address, fixedPort) { ExclusiveAddressUse = true };
+            try { probe.Start(); probe.Stop(); }
+            catch (SocketException) { continue; }
+            var keep = _startCts; // Stop() cancelaria este laço; solta o token antes
+            _startCts = null;
+            _starting = false;
+            Stop();
+            _startCts = keep;
+            if (TryBind(fixedPort)) { Log.Write($"celular: voltou para a porta fixa {fixedPort}"); StateChanged?.Invoke(); }
+            else if (TryBind(RemoteRules.FirstPort + 1)) { }
+            return;
         }
     }
 

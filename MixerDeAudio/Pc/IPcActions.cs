@@ -75,6 +75,29 @@ public interface IPcActions
 
     /// <summary>Grava o texto na área de transferência. Devolve falso se não foi possível.</summary>
     bool WriteClipboard(string text);
+
+    // ---- Stream Dock (Fase 19, D4, D7 e D9), na thread da tela ----
+
+    /// <summary>Tecla de mídia global: <c>pp</c> (play/pause), <c>prox</c> ou <c>ant</c>.</summary>
+    void MediaKey(string name);
+
+    /// <summary>Abre o programa cadastrado (caminho já conferido pelo <c>DockCatalog</c>); só alvos cadastrados chegam aqui.</summary>
+    void OpenApp(string path);
+
+    /// <summary>Abre o site cadastrado (URL http/https já conferida pelo <c>DockCatalog</c>).</summary>
+    void OpenSite(string url);
+
+    /// <summary>Abre o navegador padrão numa página em branco.</summary>
+    void OpenBrowser();
+
+    /// <summary>Lê o mudo do microfone padrão. Falso se o PC não tem microfone.</summary>
+    bool TryReadMic(out bool muted);
+
+    /// <summary>Muda o mudo do microfone padrão. Falso se não há microfone ou o Windows recusou.</summary>
+    bool SetMicMute(bool muted);
+
+    /// <summary>O mudo (ou o microfone padrão) mudou; pode vir de qualquer thread.</summary>
+    event Action? MicChanged;
 }
 
 /// <summary>Grava no log o que seria feito, sem tocar no PC (Fase 9, D7). Só para o modo <c>--teste-pc</c>.</summary>
@@ -167,6 +190,33 @@ public sealed class RecordingPc : IPcActions
     {
         _clipboard = text;
         _sink("teste-pc: area de transferencia gravar " + text.ReplaceLineEndings(" / "));
+        return true;
+    }
+
+    // Stream Dock: só o log; o microfone é uma variável em memória (o real nunca é lido nem mudado no modo de teste)
+    public void MediaKey(string name) => _sink($"teste-pc: dock midia {name}");
+
+    public void OpenApp(string path) => _sink($"teste-pc: dock abrir app {path}");
+
+    public void OpenSite(string url) => _sink($"teste-pc: dock abrir site {url}");
+
+    public void OpenBrowser() => _sink("teste-pc: dock abrir navegador");
+
+    private bool _micMuted;
+
+    public event Action? MicChanged;
+
+    public bool TryReadMic(out bool muted)
+    {
+        muted = _micMuted;
+        return true;
+    }
+
+    public bool SetMicMute(bool muted)
+    {
+        _micMuted = muted;
+        _sink($"teste-pc: dock mic {(muted ? "mudo" : "ativo")}");
+        MicChanged?.Invoke();
         return true;
     }
 }

@@ -118,9 +118,9 @@ function criarMetrica(nome) {
   return { el, definir(texto, pct) { valor.textContent = texto; medidor.definir(pct); } };
 }
 
-// opções: { ctx, aoAbrirArea(nome), aoAbrirOpcoes, aoDesconectar }.
+// opções: { ctx, aoAbrirArea(nome), aoAbrirOpcoes, aoAbrirDock, aoDesconectar }.
 // Devolve { el, atualizar(estado), aoTopo(sim), destruir() }.
-export function criarTelaInicio({ ctx = {}, aoAbrirArea, aoAbrirOpcoes, aoDesconectar }) {
+export function criarTelaInicio({ ctx = {}, aoAbrirArea, aoAbrirOpcoes, aoAbrirDock, aoDesconectar }) {
   const el = document.createElement('section');
   el.className = 'tela';
   el.dataset.tela = 'inicio';
@@ -135,7 +135,12 @@ export function criarTelaInicio({ ctx = {}, aoAbrirArea, aoAbrirOpcoes, aoDescon
   const opcoes = criarChip({ texto: 'Opções', icone: 'gear', aoClicar: () => { if (aoAbrirOpcoes) aoAbrirOpcoes(); } });
   const topo = document.createElement('div');
   topo.className = 'inicio-topo';
-  topo.append(titulo, opcoes.el);
+  // Stream Dock (Fase 19): alterna para o outro modo; fica escondido se o grupo `dock` estiver desligado no PC
+  const dock = criarChip({ texto: 'Dock', icone: 'dock', aoClicar: () => { if (aoAbrirDock) aoAbrirDock(); } });
+  const acoesTopo = document.createElement('div');
+  acoesTopo.className = 'inicio-acoes';
+  acoesTopo.append(dock.el, opcoes.el);
+  topo.append(titulo, acoesTopo);
 
   // estado rápido: tocar abre o Estado do PC
   const botaoEstado = document.createElement('button');
@@ -245,6 +250,7 @@ export function criarTelaInicio({ ctx = {}, aoAbrirArea, aoAbrirOpcoes, aoDescon
     el,
     atualizar(estado) {
       ultimo = estado;
+      dock.el.hidden = !!(estado && estado.ferr && estado.ferr.dock === false);
       const lista = areasVisiveis(estado && estado.ferr);
       const sig = lista.map((a) => a.nome).join(',');
       if (sig !== assinaturaAreas) {

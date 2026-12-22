@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MixerDeAudio.Pc;
 using MixerDeAudio.Remote;
 
 namespace MixerDeAudio.Services;
@@ -75,7 +76,11 @@ public sealed record AppSettings
     /// <summary>Última versão nova que já avisou por balão (Fase 11, D6): o balão sai uma vez por versão.</summary>
     public string? BalaoVersao { get; init; }
 
-    public static AppSettings Default => new();
+    /// <summary>Ações do Stream Dock cadastradas no PC (Fase 19, D8): até 40; o celular só lê id e nome.</summary>
+    public List<DockEntry> AcoesDock { get; init; } = new();
+
+    /// <summary>Instalação nova (sem arquivo ou arquivo inválido): o grupo <c>dock</c> já vem ligado (Fase 19, D18); arquivos antigos mantêm o que tinham.</summary>
+    public static AppSettings Default => new() { FerramentasCelular = new List<string> { RemoteTools.Dock } };
 
     /// <summary>Lê o JSON. Nulo, vazio, inválido ou de outra versão volta ao padrão (D1).</summary>
     public static AppSettings Parse(string? json) => Parse(json, out _);
@@ -147,6 +152,7 @@ public sealed record AppSettings
             CelularLigado = CelularLigado, CodigoCelular = NormalizeCode(CodigoCelular), CodigoCelularProtegido = null, ChavesCelular = NormalizePhones(ChavesCelular),
             FerramentasCelular = RemoteTools.Normalize(FerramentasCelular),
             PortaCelular = RemoteRules.NormalizePort(PortaCelular),
+            AcoesDock = DockCatalog.Normalize(AcoesDock),
             AtualizarAuto = AtualizarAuto, UltimaVersaoVista = NormalizeVersion(UltimaVersaoVista), BalaoVersao = NormalizeVersion(BalaoVersao),
         };
     }

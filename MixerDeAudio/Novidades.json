@@ -1,5 +1,14 @@
 [
   {
+    "versao": "2.2.0",
+    "itens": [
+      { "icone": "E80A", "titulo": "Stream Dock", "texto": "Um novo modo no celular, com uma grade de teclas para volume, brilho, mudo, microfone, música, abrir app ou site, atalho e bloquear o PC. Toque em Dock na Início. Com ele aberto, a tela do celular fica acesa e só escurece depois de um tempo sem toque." },
+      { "icone": "E70F", "titulo": "Do seu jeito", "texto": "Em Editar, adicione, duplique, arraste e mude nome, ícone, cor e tamanho das teclas. Crie páginas, desfaça e exporte ou importe o layout em JSON." },
+      { "icone": "E8A1", "titulo": "Widgets", "texto": "Relógio, temperatura da GPU, estado do PC e música com tempo e barra para pular para qualquer ponto da faixa." },
+      { "icone": "E968", "titulo": "Porta fixa", "texto": "O celular encontra o PC sempre no mesmo endereço, mesmo depois de reiniciar." }
+    ]
+  },
+  {
     "versao": "2.1.0",
     "itens": [
       { "icone": "E7B3", "titulo": "Imagem liga e desliga", "texto": "Na Tela do PC, o botão Imagem liga ou desliga a transmissão. Só com o mouse, desligue e o PC não gasta nada com a captura. Sem toque por 2 min, a imagem pausa sozinha e volta com um toque." },

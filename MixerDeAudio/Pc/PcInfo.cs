@@ -6,12 +6,15 @@ namespace MixerDeAudio.Pc;
 /// <summary>Tempos acumulados do <c>GetSystemTimes</c> (o <c>Kernel</c> já inclui o <c>Idle</c>).</summary>
 public readonly record struct CpuTimes(ulong Idle, ulong Kernel, ulong User);
 
-/// <summary>Uma leitura do estado do PC (Fase 9d, D27). <c>Battery</c> nulo = sem bateria; <c>Gpu</c> nulo = sem leitura (D13 da Fase 15).</summary>
-public sealed record PcInfoSnapshot(int Cpu, long MemUsed, long MemTotal, long UptimeSeconds, int? Battery, bool Charging, long DiskFree, long DiskTotal, int? Gpu = null);
+/// <summary>Uma leitura do estado do PC (Fase 9d, D27). <c>Battery</c> nulo = sem bateria; <c>Gpu</c> nulo = sem leitura (D13 da Fase 15); <c>GpuTemp</c> = °C da GPU, nulo = sem leitura (D40 da Fase 19c).</summary>
+public sealed record PcInfoSnapshot(int Cpu, long MemUsed, long MemTotal, long UptimeSeconds, int? Battery, bool Charging, long DiskFree, long DiskTotal, int? Gpu = null, int? GpuTemp = null);
 
 /// <summary>Contas puras do estado do PC (Fase 9d, D27).</summary>
 public static class PcInfoRules
 {
+    /// <summary>Temperatura da GPU devolvida no modo <c>--teste-pc</c> (Fase 19c, D40).</summary>
+    public const int TestGpuTemp = 55;
+
     /// <summary>CPU em % (0 a 100) entre duas leituras. Sem intervalo (ou contador que voltou) = 0.</summary>
     public static int CpuPercent(CpuTimes previous, CpuTimes now)
     {

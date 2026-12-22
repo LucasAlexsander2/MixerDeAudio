@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using MixerDeAudio.Services;
 
 namespace MixerDeAudio.Pc;
 
@@ -53,7 +54,12 @@ internal sealed partial class PcInfoReader : IDisposable
     private static partial bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS status);
 
     private readonly GpuReader _gpu = new();
+    private readonly GpuTemperature _gpuTemp;
     private CpuTimes _previous;
+
+    /// <summary>No modo <c>--teste-pc</c> (<paramref name="testMode"/>) a temperatura da GPU é fixa e a NVML nunca é carregada.</summary>
+    public PcInfoReader(bool testMode = false) => _gpuTemp = new GpuTemperature(testMode ? PcInfoRules.TestGpuTemp : null, Log.Write);
+
     private bool _hasPrevious;
 
     /// <summary>Uma leitura. A primeira leva a média desde que o PC ligou; as seguintes, o intervalo desde a anterior.</summary>
@@ -84,10 +90,14 @@ internal sealed partial class PcInfoReader : IDisposable
         var root = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
         DiskSpace.TryGet(root, out var free, out var size);
 
-        return new PcInfoSnapshot(cpu, used, total, Environment.TickCount64 / 1000, battery, charging, free, size, _gpu.Read());
+        return new PcInfoSnapshot(cpu, used, total, Environment.TickCount64 / 1000, battery, charging, free, size, _gpu.Read(), _gpuTemp.Read());
     }
 
-    public void Dispose() => _gpu.Dispose();
+    public void Dispose()
+    {
+        _gpu.Dispose();
+        _gpuTemp.Dispose();
+    }
 }
 
 /// <summary>Espaço do disco pelo Windows (<c>GetDiskFreeSpaceExW</c>); sem <c>DriveInfo</c>, que o corte do publicado deixa de fora.</summary>

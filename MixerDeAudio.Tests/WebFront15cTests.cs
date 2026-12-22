@@ -194,9 +194,21 @@ public class WebFront15cTests
         // js/telas -> js -> app -> Web -> Remote -> MixerDeAudio
         var arq = Path.GetFullPath(Path.Combine(TelasDir(), "..", "..", "..", "..", "..", "Novidades.json"));
         using var doc = JsonDocument.Parse(File.ReadAllText(arq));
-        var v = doc.RootElement.EnumerateArray().First();
-        Assert.Equal("2.1.0", v.GetProperty("versao").GetString());
+        var v = doc.RootElement.EnumerateArray().First(e => e.GetProperty("versao").GetString() == "2.1.0");
         var itens = v.GetProperty("itens");
         Assert.InRange(itens.GetArrayLength(), 2, 3);
+    }
+
+    [Fact]
+    public void Novidades_Versao220_PrimeiraComTextoValido()
+    {
+        var arq = Path.GetFullPath(Path.Combine(TelasDir(), "..", "..", "..", "..", "..", "Novidades.json"));
+        using var doc = JsonDocument.Parse(File.ReadAllText(arq));
+        var v = doc.RootElement.EnumerateArray().First();
+        Assert.Equal("2.2.0", v.GetProperty("versao").GetString());
+        var itens = v.GetProperty("itens");
+        Assert.InRange(itens.GetArrayLength(), 2, 4);
+        foreach (var i in itens.EnumerateArray())
+            Assert.False(string.IsNullOrWhiteSpace(i.GetProperty("texto").GetString()));
     }
 }

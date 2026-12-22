@@ -20,6 +20,8 @@ import { criarTela as criarTelaTelaPc } from './telas/tela-pc.js';
 import { criarTela as criarTelaJanelas } from './telas/janelas.js';
 import { criarTela as criarTelaAtalhos } from './telas/atalhos.js';
 import { criarTela as criarTelaEnviar } from './telas/enviar.js';
+import { criarTela as criarTelaDock } from './telas/dock.js';
+import { lerModo, gravarModo } from './dock/armazenamento.js';
 
 lerMao(); // aplica a mão salva (classe mao-esquerda) antes de desenhar
 
@@ -62,11 +64,25 @@ const ctx = {
   voltar: () => pilha.voltar(),
   preferencias: { lerMao, definirMao, aoMudarMao, ler, gravar },
 };
+// Stream Dock (Fase 19): estado da conexão e se a pilha está sendo reiniciada (queda de conexão), para o dock não perder o modo
+const conexaoDock = {
+  conectado: () => conectado,
+  aoConexao: (fn) => { ouvintesConexao.add(fn); return () => ouvintesConexao.delete(fn); },
+  emReinicio: () => reiniciando,
+};
+let conectado = false;
+let reiniciando = false;
+const ouvintesConexao = new Set();
+function definirConectado(v, texto) {
+  conectado = v;
+  for (const fn of [...ouvintesConexao]) { try { fn(v, texto); } catch (e) { console.error(e); } }
+}
 // as chamadas a `pilha` só acontecem depois de ela existir
 const inicio = criarTelaInicio({
   ctx,
   aoAbrirArea: (nome) => pilha.abrir(nome),
   aoAbrirOpcoes: () => pilha.abrir('opcoes'),
+  aoAbrirDock: () => { gravarModo('dock'); pilha.abrir('dock'); },
   aoDesconectar: () => aviso.abrir(),
 });
 
@@ -98,6 +114,7 @@ const MODULOS = {
 };
 for (const a of AREAS) pilha.registrar(a.nome, () => MODULOS[a.nome](ctx));
 
+pilha.registrar('dock', () => criarTelaDock(ctx, conexaoDock));
 pilha.registrar('opcoes', () => criarTelaOpcoes({ ctx, aoVoltar: () => pilha.voltar() }));
 
 const acesso = criarTelaAcesso({
@@ -113,7 +130,10 @@ function emAcesso(mostrar) {
   aviso.fechar();
   acesso.definirFaixa(false);
   pilhaEl.hidden = true;
+  definirConectado(false);
+  reiniciando = true;
   pilha.reiniciar();
+  reiniciando = false;
   limparEstado();
   mostrar();
 }
@@ -124,6 +144,10 @@ iniciarConexao({
     acesso.definirFaixa(false);
     pilhaEl.hidden = false;
     inicio.atualizar(obterEstado());
+    definirConectado(true);
+    // abre no último modo usado (D1): se era o Stream Dock e o grupo está ligado no PC, entra nele
+    const est = obterEstado();
+    if (lerModo() === 'dock' && pilha.profundidade() === 0 && !(est && est.ferr && est.ferr.dock === false)) pilha.abrir('dock');
   },
   aoOcupado(por) { emAcesso(() => acesso.ocupado(por)); },
   aoDesconectado(mensagem) { emAcesso(() => acesso.desconectado(mensagem)); },
@@ -134,6 +158,7 @@ iniciarConexao({
   },
   aoReconectando(ligado, texto) {
     // primeira conexão (ainda sem estado): tela "Conectando…"; depois, só a faixa por cima do que já está aberto
+    definirConectado(!ligado, texto);
     if (ligado && texto === 'Conectando…') {
       pilhaEl.hidden = true;
       acesso.conectando();

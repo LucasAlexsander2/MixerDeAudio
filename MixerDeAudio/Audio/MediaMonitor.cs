@@ -11,8 +11,8 @@ namespace MixerDeAudio.Audio;
 /// <summary>
 /// Observa o controle de mídia do Windows (GSMTC, Fase 7, D1): a lista de apps com mídia, o título, o artista, o estado e os
 /// botões que cada um oferece. Existe só enquanto o <see cref="AudioHub"/> tem dono. Os eventos chegam em threads
-/// quaisquer: os tratadores só marcam o app e a thread da tela relê, coalescido em 100 ms. Posição e tempo da faixa não
-/// são lidos. Não há <c>Dispose</c> nos objetos WinRT: o <see cref="Dispose"/> só cancela as assinaturas e solta as
+/// quaisquer: os tratadores só marcam o app e a thread da tela relê, coalescido em 100 ms. A linha do tempo (posição, duração)
+/// é relida junto, também por <c>TimelinePropertiesChanged</c> (Fase 19c). Não há <c>Dispose</c> nos objetos WinRT: o <see cref="Dispose"/> só cancela as assinaturas e solta as
 /// referências. Só na thread da tela (menos os tratadores de evento).
 /// </summary>
 internal sealed class MediaMonitor : IDisposable
@@ -25,6 +25,7 @@ internal sealed class MediaMonitor : IDisposable
         public required GlobalSystemMediaTransportControlsSession Session;
         public required Windows.Foundation.TypedEventHandler<GlobalSystemMediaTransportControlsSession, PlaybackInfoChangedEventArgs> OnPlayback;
         public required Windows.Foundation.TypedEventHandler<GlobalSystemMediaTransportControlsSession, MediaPropertiesChangedEventArgs> OnProperties;
+        public required Windows.Foundation.TypedEventHandler<GlobalSystemMediaTransportControlsSession, TimelinePropertiesChangedEventArgs> OnTimeline;
         public MediaInfo Info = null!;
         public bool Toggle;
     }
@@ -162,10 +163,12 @@ internal sealed class MediaMonitor : IDisposable
                 Session = session,
                 OnPlayback = (_, _) => Post(() => Mark(aumid)),
                 OnProperties = (_, _) => Post(() => Mark(aumid)),
+                OnTimeline = (_, _) => Post(() => Mark(aumid)),
             };
             entry.Info = new MediaInfo(aumid, string.Empty, string.Empty, MediaStatus.Other, false, false, false);
             session.PlaybackInfoChanged += entry.OnPlayback;
             session.MediaPropertiesChanged += entry.OnProperties;
+            session.TimelinePropertiesChanged += entry.OnTimeline;
             _entries[aumid] = entry;
             _dirty.Add(aumid);
         }
@@ -190,7 +193,7 @@ internal sealed class MediaMonitor : IDisposable
     {
         var session = entry.Session;
         var status = MediaStatus.Other;
-        bool toggle = false, play = false, pause = false, prev = false, next = false;
+        bool toggle = false, play = false, pause = false, prev = false, next = false, canSeek = false;
         try
         {
             var playback = session.GetPlaybackInfo();
@@ -206,6 +209,7 @@ internal sealed class MediaMonitor : IDisposable
             pause = c.IsPauseEnabled;
             prev = c.IsPreviousEnabled;
             next = c.IsNextEnabled;
+            canSeek = c.IsPlaybackPositionEnabled;
         }
         catch { /* sessão que acabou de sair: fica sem botões */ }
 
@@ -218,9 +222,22 @@ internal sealed class MediaMonitor : IDisposable
         }
         catch { /* mantém o que já tinha */ }
 
+        // Fase 19c, D38: linha do tempo (posição, duração e o instante da leitura do app)
+        double position = 0, duration = 0;
+        DateTimeOffset? positionAt = null;
+        try
+        {
+            var tl = session.GetTimelineProperties();
+            // relativo ao início da faixa: alguns apps não começam a linha do tempo em zero
+            position = (tl.Position - tl.StartTime).TotalSeconds;
+            duration = (tl.EndTime - tl.StartTime).TotalSeconds;
+            positionAt = tl.LastUpdatedTime;
+        }
+        catch { /* sem linha do tempo: fica zerada */ }
+
         entry.Toggle = toggle;
         return new MediaInfo(entry.Aumid, title, artist, status, prev, next,
-            MediaInfo.PlayPauseAvailable(toggle, play, pause, status));
+            MediaInfo.PlayPauseAvailable(toggle, play, pause, status), null, position, duration, canSeek, positionAt);
     }
 
     private void Publish()
@@ -254,6 +271,23 @@ internal sealed class MediaMonitor : IDisposable
             Log.Write($"ERRO midia: {ex.Message}");
         }
         if (!ok) Log.Write($"midia: comando recusado ({NameOf(action)})");
+    }
+
+    /// <summary>Muda a posição da faixa no app (Fase 19c, D39). Falso se não há a sessão, o app não deixa pular ou o Windows recusou.</summary>
+    public async Task<bool> SeekAsync(string aumid, double seconds)
+    {
+        if (_disposed || !_entries.TryGetValue(aumid, out var entry) || !entry.Info.CanSeek) return false;
+        try
+        {
+            var start = TimeSpan.Zero;
+            try { start = entry.Session.GetTimelineProperties().StartTime; } catch { /* sem linha do tempo: começa em zero */ }
+            return await entry.Session.TryChangePlaybackPositionAsync((start + TimeSpan.FromSeconds(seconds)).Ticks);
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"ERRO midia ao buscar: {ex.Message}");
+            return false;
+        }
     }
 
     /// <summary>
@@ -293,6 +327,7 @@ internal sealed class MediaMonitor : IDisposable
         {
             entry.Session.PlaybackInfoChanged -= entry.OnPlayback;
             entry.Session.MediaPropertiesChanged -= entry.OnProperties;
+            entry.Session.TimelinePropertiesChanged -= entry.OnTimeline;
         }
         catch (Exception ex)
         {

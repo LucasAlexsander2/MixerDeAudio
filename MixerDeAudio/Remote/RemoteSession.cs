@@ -43,6 +43,7 @@ internal sealed class RemoteSession
     private bool _dirty;                  // só na thread da tela
     private bool _attached;               // só na thread da tela
     private bool _pcHooked;               // só na thread da tela: ouvindo App.Pc.Changed
+    private bool _micHooked;              // só na thread da tela: ouvindo o mudo do microfone (Stream Dock)
     private int _closing;
 
     // Entrada (Fase 9b, D13 e D14): executada na thread de rede, sob este lock. _input é a cópia da configuração: nulo = grupo desligado.
@@ -167,7 +168,9 @@ internal sealed class RemoteSession
             App.Settings.Changed += OnSettingsChanged;
             if (HasTools()) { App.Pc.Changed += OnPcChanged; App.Pc.BrightnessFailed += OnBrightnessFailed; }
             _pcHooked = HasTools();
-            if (RemoteTools.IsEnabled(App.Settings.Current.FerramentasCelular, RemoteTools.Display)) App.Pc.RefreshProjection();
+            App.Pc.Actions.MicChanged += OnMicChanged;
+            _micHooked = true;
+            if (NeedsProjection(App.Settings.Current.FerramentasCelular)) App.Pc.RefreshProjection();
             SyncInput();
             RefreshShortcuts();
             _timer = _ui.CreateTimer();
@@ -202,6 +205,7 @@ internal sealed class RemoteSession
             App.Settings.Changed -= OnSettingsChanged;
             if (_pcHooked) { App.Pc.Changed -= OnPcChanged; App.Pc.BrightnessFailed -= OnBrightnessFailed; }
             _pcHooked = false;
+            if (_micHooked) { App.Pc.Actions.MicChanged -= OnMicChanged; _micHooked = false; }
             DisableInput();
             StopWindows();
             StopInfo();
@@ -293,7 +297,7 @@ internal sealed class RemoteSession
     {
         if (_infoTimer is null)
         {
-            _info = new PcInfoReader();
+            _info = new PcInfoReader(App.TestPc);
             _infoTimer = _ui.CreateTimer();
             _infoTimer.Interval = InfoInterval;
             _infoTimer.IsRepeating = true;
@@ -372,6 +376,96 @@ internal sealed class RemoteSession
     }
 
     private void OnPcChanged() => MarkDirty();
+
+    /// <summary>O mudo do microfone mudou (thread de fundo do Windows): reenvia o estado pela thread da tela (Fase 19, D6).</summary>
+    private void OnMicChanged() => _ui.TryEnqueue(MarkDirty);
+
+    /// <summary>Brilho e projeção são lidos para o grupo monitores e para o Stream Dock (o slider de brilho).</summary>
+    private static bool NeedsProjection(IReadOnlyList<string> tools) =>
+        RemoteTools.IsEnabled(tools, RemoteTools.Display) || RemoteTools.IsEnabled(tools, RemoteTools.Dock);
+
+    // ---- Stream Dock (Fase 19, D4 e D9): o id é procurado no catálogo; nenhum texto da rede é executado ----
+
+    private readonly DockRateLimiter _dockLimit = new();
+
+    private void DockReply(DockCommand c, bool ok, string? error = null)
+    {
+        if (ok && !DockCatalog.IsOneTouch(c.Acao)) return; // sliders e alternâncias refletem o estado, sem resposta
+        Post(RemoteProtocol.BuildDockOk(c.Acao, ok, error));
+    }
+
+    private void ExecuteDock(DockCommand c)
+    {
+        var kind = DockCatalog.Resolve(c.Acao, App.Settings.Current.AcoesDock, out var entry);
+        if (kind == DockKind.Unknown)
+        {
+            DockReply(c, false, "desconhecida");
+            return;
+        }
+        try
+        {
+            var acts = App.Pc.Actions;
+            if (kind == DockKind.Builtin)
+            {
+                switch (c.Acao)
+                {
+                    case DockCatalog.Volume:
+                        if (c.V is { } vv) _hub.SetMasterVolume(vv / 100f); else { DockReply(c, false, "falhou"); return; }
+                        break;
+                    case DockCatalog.Mute:
+                        _hub.SetMasterMute(c.V is { } mv ? mv != 0 : !_hub.MasterMuted);
+                        break;
+                    case DockCatalog.Brightness:
+                        {
+                            if (c.V is not { } bv) { DockReply(c, false, "falhou"); return; }
+                            var values = App.Pc.BrightnessValues;
+                            if (values.Count > 0 && values[0] is null) { DockReply(c, false, "indisponivel"); return; }
+                            App.Pc.RequestBrightness(0, bv);
+                            break;
+                        }
+                    case DockCatalog.Mic:
+                        {
+                            bool muted;
+                            if (c.V is { } micV) muted = micV != 0;
+                            else if (acts.TryReadMic(out var cur)) muted = !cur;
+                            else { DockReply(c, false, "indisponivel"); return; }
+                            if (!acts.SetMicMute(muted)) { DockReply(c, false, "indisponivel"); return; }
+                            MarkDirty();
+                            break;
+                        }
+                    case DockCatalog.PlayPause:
+                    case DockCatalog.Next:
+                    case DockCatalog.Previous:
+                        acts.MediaKey(c.Acao);
+                        break;
+                    case DockCatalog.Lock:
+                        App.Pc.SchedulePower(PowerAction.Lock, 0);
+                        break;
+                    case DockCatalog.Browser:
+                        acts.OpenBrowser();
+                        break;
+                }
+                DockReply(c, true);
+                return;
+            }
+            // Cadastrada: o alvo é conferido de novo na hora (o arquivo pode ter sumido desde o cadastro)
+            if (entry is null || !DockCatalog.ValidateTarget(entry.Tipo, entry.Alvo, out var target, out _)) { DockReply(c, false, "falhou"); return; }
+            if (entry.Tipo != DockCatalog.TypeKey && !_dockLimit.TryAcquire(Environment.TickCount64)) { DockReply(c, false, "limite"); return; }
+            switch (entry.Tipo)
+            {
+                case DockCatalog.TypeApp: acts.OpenApp(target); break;
+                case DockCatalog.TypeSite: acts.OpenSite(target); break;
+                case DockCatalog.TypeKey: acts.PressKey(target); break;
+            }
+            Log.Write($"celular: dock {c.Acao}"); // só o id, nunca o caminho nem o site
+            DockReply(c, true);
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"ERRO celular: dock: {ex.Message}");
+            DockReply(c, false, "falhou");
+        }
+    }
 
     private void OnBrightnessFailed(int tela) => Post(RemoteProtocol.BuildNotice("Não foi possível mudar o brilho desta tela"));
 
@@ -460,7 +554,8 @@ internal sealed class RemoteSession
         var input = RemoteTools.IsEnabled(tools, RemoteTools.Input);
         var screen = RemoteTools.IsEnabled(tools, RemoteTools.Screen);
         var infoOn = RemoteTools.IsEnabled(tools, RemoteTools.Info);
-        if (!power && !display && !input && !screen && !infoOn && shortcuts is null) return null;
+        var dockOn = RemoteTools.IsEnabled(tools, RemoteTools.Dock);
+        if (!power && !display && !input && !screen && !infoOn && !dockOn && shortcuts is null) return null;
         var pc = App.Pc;
         RemotePower? rp = null;
         if (power && pc.Plan is { } plan)
@@ -479,22 +574,31 @@ internal sealed class RemoteSession
             foreach (var m in ScreenCapture.Monitors()) screens.Add(new RemoteScreen(m.Index, m.Width, m.Height, m.Primary));
         }
         List<RemoteBrightness>? brightness = null;
-        if (display)
+        if (display || dockOn)
         {
             brightness = new List<RemoteBrightness>();
             var values = pc.BrightnessValues;
             for (var i = 0; i < values.Count; i++) brightness.Add(new RemoteBrightness(i, values[i]));
         }
+        RemoteDock? dock = null;
+        if (dockOn)
+        {
+            var micAvailable = pc.Actions.TryReadMic(out var micMuted);
+            var actions = new List<RemoteDockAction>();
+            foreach (var e in App.Settings.Current.AcoesDock) actions.Add(new RemoteDockAction(e.Id, e.Tipo, e.Nome));
+            dock = new RemoteDock(micAvailable, micMuted, actions);
+        }
         RemoteSleep? sleep = null;
         if (infoOn && pc.Sleep is { } sp)
             sleep = new RemoteSleep(sp.DueAt.ToUnixTimeMilliseconds(), (int)Math.Ceiling((sp.DueAt - DateTimeOffset.UtcNow).TotalSeconds));
-        return new RemotePcState(power, rp, pj, input, input && pc.Awake, screens, shortcuts, infoOn, sleep, brightness);
+        return new RemotePcState(power, rp, pj, input, input && pc.Awake, screens, shortcuts, infoOn, sleep, brightness, dock);
     }
 
     internal const string MediaKeyPrefix = "midia:";
 
     private static RemoteMedia ToRemote(MediaInfo m, string appName) =>
-        new(string.IsNullOrWhiteSpace(m.Title) ? appName : m.Title, m.Artist, m.IsPlaying, m.CanPrev, m.CanPlayPause, m.CanNext);
+        new(string.IsNullOrWhiteSpace(m.Title) ? appName : m.Title, m.Artist, m.IsPlaying, m.CanPrev, m.CanPlayPause, m.CanNext,
+            m.PositionAtNow(DateTimeOffset.UtcNow), m.DurationSeconds, m.CanSeek);
 
     /// <summary>AUMID da mídia da linha (de som ou só de mídia), ou nulo quando a chave não existe.</summary>
     private string? MediaAumidOf(string key)
@@ -517,11 +621,19 @@ internal sealed class RemoteSession
     {
         if (!_attached) return;
         // Fase 9, D6: comando de um grupo desligado é ignorado
-        if (RemoteCommandGroups.GroupOf(command) is { } group && !RemoteTools.IsEnabled(App.Settings.Current.FerramentasCelular, group)) return;
+        if (RemoteCommandGroups.GroupOf(command) is { } group && !RemoteTools.IsEnabled(App.Settings.Current.FerramentasCelular, group))
+        {
+            // Stream Dock desligado: o celular recebe o erro em vez de ficar sem resposta (Fase 19, D5)
+            if (command is DockCommand off) DockReply(off, false, "indisponivel");
+            return;
+        }
         switch (command)
         {
+            case DockCommand dc:
+                ExecuteDock(dc);
+                break;
             case RefreshCommand:
-                if (RemoteTools.IsEnabled(App.Settings.Current.FerramentasCelular, RemoteTools.Display)) App.Pc.RefreshProjection();
+                if (NeedsProjection(App.Settings.Current.FerramentasCelular)) App.Pc.RefreshProjection();
                 RefreshShortcuts();
                 PushState();
                 break;
@@ -608,8 +720,21 @@ internal sealed class RemoteSession
                     case MediaAction.Next: _hub.MediaNext(aumid); break;
                 }
                 break;
+            case MediaSeekCommand sk when MediaAumidOf(sk.App) is { } seekAumid:
+                _ = SeekAsync(seekAumid, sk.Seconds);
+                break;
+            case MediaSeekCommand:
+                PushState(); // sem a sessão do app: só reenvia o estado
+                break;
             // chave ou id desconhecido: ignorado (D8)
         }
+    }
+
+    /// <summary>Busca na faixa (Fase 19c, D39); sem sessão, sem suporte ou recusado, só reenvia o estado para o celular se corrigir.</summary>
+    private async Task SeekAsync(string aumid, double seconds)
+    {
+        var ok = await _hub.MediaSeekAsync(aumid, seconds);
+        if (!ok && _attached) PushState();
     }
 
     private bool HasApp(string key) => _hub.Sessions.SessionIdsOf(key).Count > 0;

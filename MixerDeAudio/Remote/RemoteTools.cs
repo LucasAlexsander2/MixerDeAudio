@@ -14,9 +14,11 @@ public static class RemoteTools
     public const string Shortcuts = "atalhos";
     public const string Transfer = "transferencia";
     public const string Info = "estado";
+    /// <summary>Stream Dock (Fase 19, D18): ligado por padrão em instalações novas.</summary>
+    public const string Dock = "dock";
 
     /// <summary>Todos os ids, na ordem mostrada nas Configurações e no estado (<c>ferr</c>).</summary>
-    public static readonly IReadOnlyList<string> All = new[] { Power, Display, Input, Screen, Windows, Shortcuts, Transfer, Info };
+    public static readonly IReadOnlyList<string> All = new[] { Power, Display, Input, Screen, Windows, Shortcuts, Transfer, Info, Dock };
 
     public static bool IsKnown(string? id)
     {
@@ -91,6 +93,7 @@ public static class RemoteCommandGroups
         ShortcutCommand => RemoteTools.Shortcuts,
         ClipReadCommand or ClipWriteCommand => RemoteTools.Transfer,
         SleepCommand => RemoteTools.Info,
+        DockCommand => RemoteTools.Dock,
         SubscribeCommand sub => sub.Group switch { "janelas" => RemoteTools.Windows, "info" => RemoteTools.Info, _ => null },
         _ => null,
     };

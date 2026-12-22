@@ -32,6 +32,27 @@
   --glass: rgb(23 27 35 / .7);
   --sel: rgb(143 180 255 / .25);
 
+  /* Stream Dock (Fase 19): paleta de destaque (c0 a c7), tinta sobre a cor ativa e tema claro do dock */
+  --dock-c0: #8fb4ff;
+  --dock-c1: #6fd3a0;
+  --dock-c2: #ffb86b;
+  --dock-c3: #ff7a7a;
+  --dock-c4: #c39bff;
+  --dock-c5: #5fd3e0;
+  --dock-c6: #f0d264;
+  --dock-c7: #ff8fc7;
+  --dock-tinta: #0f1218;
+  --dock-preto: #000000;
+  --dock-claro-bg: #f3f4f7;
+  --dock-claro-tecla: #ffffff;
+  --dock-claro-linha: #dde0e8;
+  --dock-claro-fg: #1b2030;
+  --dock-claro-mudo: #6a7388;
+  /* widget Temperatura (19c, D36): normal, quente (70 a 84) e crítica (85 ou mais) */
+  --dock-temp-normal: var(--ok);
+  --dock-temp-quente: var(--dock-c2);
+  --dock-temp-critica: var(--danger);
+
   --sans: "Manrope", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
 
